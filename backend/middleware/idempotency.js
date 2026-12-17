@@ -59,31 +59,51 @@ const idempotency = asyncHandler(async (req, res, next) => {
     existing = null;
   }
 
+  let rowId = null;
   if (existing) {
     if (existing.status === 'pending') {
-      throw AppError.conflict(ALREADY_IN_PROGRESS);
+      // Pending normally means a concurrent request is still working. But if
+      // its worker died the reservation would block this key until expiry,
+      // so a reservation older than the stale window can be taken over —
+      // compare-and-set, so only one retry wins it.
+      const takenOver = existing.request_hash === requestHash
+        && await idempotencyRepository.takeOverStale(existing.id, { requestHash, staleAfterMs: config.idempotencyPendingStaleMs });
+      if (!takenOver) throw AppError.conflict(ALREADY_IN_PROGRESS);
+      rowId = existing.id;
+    } else {
+      if (existing.request_hash !== requestHash) {
+        throw AppError.conflict('This idempotency key was already used with a different request body.');
+      }
+      res.set('Idempotent-Replay', 'true');
+      return res.status(existing.response_status).json(JSON.parse(existing.response_body));
     }
-    if (existing.request_hash !== requestHash) {
-      throw AppError.conflict('This idempotency key was already used with a different request body.');
-    }
-    res.set('Idempotent-Replay', 'true');
-    return res.status(existing.response_status).json(JSON.parse(existing.response_body));
   }
 
-  const expiresAt = new Date(Date.now() + config.idempotencyKeyTtlHours * 60 * 60 * 1000).toISOString();
-  let reserved;
-  try {
-    reserved = await idempotencyRepository.reserve({ userId: req.user.id, key, requestHash, expiresAt });
-  } catch (err) {
-    if (idempotencyRepository.isUniqueViolation(err)) {
-      // Lost a race to a concurrent request presenting the same key —
-      // not a sequential retry, a genuinely simultaneous one.
-      throw AppError.conflict(ALREADY_IN_PROGRESS);
+  if (rowId === null) {
+    const expiresAt = new Date(Date.now() + config.idempotencyKeyTtlHours * 60 * 60 * 1000).toISOString();
+    let reserved;
+    try {
+      // The UNIQUE (user_id, idempotency_key) constraint is what makes this
+      // safe: of any number of simultaneous requests with the same key,
+      // exactly one INSERT succeeds. The application-level lookup above is
+      // only a fast path.
+      reserved = await idempotencyRepository.reserve({ userId: req.user.id, key, requestHash, expiresAt });
+    } catch (err) {
+      if (idempotencyRepository.isUniqueViolation(err)) {
+        // Lost a race to a concurrent request presenting the same key —
+        // not a sequential retry, a genuinely simultaneous one.
+        throw AppError.conflict(ALREADY_IN_PROGRESS);
+      }
+      throw err;
     }
-    throw err;
+    rowId = reserved.lastInsertRowid;
   }
 
-  const rowId = reserved.lastInsertRowid;
+  // Handlers that persist their work in a database transaction complete the
+  // key INSIDE that transaction (so "work done" and "key completed" commit
+  // together) and set this so the fallback below doesn't repeat it.
+  req.idempotencyRowId = rowId;
+  req.idempotencyCompletedInTx = false;
   // Intercept the handler's eventual res.json() call to persist the
   // response against this key — only for 2xx (an unexpected 500 isn't
   // safe to permanently cache as "the" answer for this key; deleting
@@ -92,6 +112,7 @@ const idempotency = asyncHandler(async (req, res, next) => {
   const originalJson = res.json.bind(res);
   res.json = (body) => {
     if (res.statusCode >= 200 && res.statusCode < 300) {
+      if (req.idempotencyCompletedInTx) return originalJson(body);
       idempotencyRepository.complete(rowId, res.statusCode, JSON.stringify(body))
         .catch((err) => logger.error('Failed to persist idempotent response', { key, error: err.message }));
     } else {

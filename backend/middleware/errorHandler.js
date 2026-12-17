@@ -21,6 +21,10 @@
 const config = require('../config/env');
 const logger = require('../config/logger');
 
+// Stable, machine-readable error codes. `error` stays the human message; `code` is what clients should branch on.
+const CODE_BY_STATUS = { 400: 'BAD_REQUEST', 401: 'UNAUTHORIZED', 403: 'FORBIDDEN', 404: 'NOT_FOUND', 409: 'CONFLICT', 413: 'PAYLOAD_TOO_LARGE', 422: 'UNPROCESSABLE', 423: 'ACCOUNT_LOCKED', 429: 'RATE_LIMITED', 503: 'SERVICE_UNAVAILABLE' };
+const codeFor = (status, explicit) => explicit || CODE_BY_STATUS[status] || (status >= 500 ? 'INTERNAL_ERROR' : 'ERROR');
+
 class AppError extends Error {
   constructor(message, statusCode = 500, details = undefined) {
     super(message);
@@ -62,7 +66,9 @@ function errorHandler(err, req, res, next) { // eslint-disable-line no-unused-va
   if (err.name === 'ZodError') {
     return res.status(400).json({
       error: 'Validation failed',
+      code: 'VALIDATION_FAILED',
       details: err.issues.map((i) => ({ field: i.path.join('.'), message: i.message })),
+      ...(req.requestId ? { requestId: req.requestId } : {}),
     });
   }
 
@@ -72,6 +78,7 @@ function errorHandler(err, req, res, next) { // eslint-disable-line no-unused-va
     }
     return res.status(err.statusCode).json({
       error: err.message,
+      code: codeFor(err.statusCode, err.code),
       ...(err.details ? { details: err.details } : {}),
       ...(req.requestId ? { requestId: req.requestId } : {}),
     });
@@ -84,7 +91,7 @@ function errorHandler(err, req, res, next) { // eslint-disable-line no-unused-va
   // unexpected and fall through to the 500 branch below.
   const conventionalStatus = err.status || err.statusCode;
   if (conventionalStatus && conventionalStatus >= 400 && conventionalStatus < 500) {
-    return res.status(conventionalStatus).json({ error: err.message || 'Bad request', requestId: req.requestId });
+    return res.status(conventionalStatus).json({ error: err.type === 'entity.too.large' ? 'Request body is too large' : (err.message || 'Bad request'), code: err.type === 'entity.too.large' ? 'PAYLOAD_TOO_LARGE' : codeFor(conventionalStatus), requestId: req.requestId });
   }
 
   // Unexpected/unhandled error — log full detail server-side, never leak
@@ -92,6 +99,7 @@ function errorHandler(err, req, res, next) { // eslint-disable-line no-unused-va
   logger.error('Unhandled error', { message: err.message, stack: err.stack, requestId: req.requestId });
   res.status(500).json({
     error: 'Internal server error',
+    code: 'INTERNAL_ERROR',
     requestId: req.requestId,
     ...(isDev ? { message: err.message, stack: err.stack } : {}),
   });
