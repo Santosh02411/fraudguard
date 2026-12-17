@@ -49,6 +49,17 @@ const SQLITE_SCHEMA = `
     hard_flag_triggered TEXT,
     shap_explanation TEXT DEFAULT '[]',
     plain_language_explanation TEXT,
+    -- Model probability vs. policy decision vs. confirmed outcome, kept in
+    -- three separate places (see models/riskPolicyRepository.js):
+    --   model_probability = the ML model's CALIBRATED P(fraud), 0-1 (NULL when
+    --                       the ML model did not score this transaction);
+    --   risk_level/is_fraud/fraud_score = the POLICY decision, made with the
+    --                       thresholds in force (policy_version) + rule overrides;
+    --   alerts.verdict    = the confirmed OUTCOME, set later by an analyst.
+    model_probability REAL,
+    policy_version INTEGER,
+    ml_latency_ms INTEGER,
+    is_synthetic INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'pending',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id)
@@ -67,11 +78,91 @@ const SQLITE_SCHEMA = `
     assigned_to INTEGER,
     resolved_by INTEGER,
     resolved_at DATETIME,
+    version INTEGER NOT NULL DEFAULT 1,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (transaction_id) REFERENCES transactions(id),
     FOREIGN KEY (user_id) REFERENCES users(id),
     FOREIGN KEY (assigned_to) REFERENCES users(id),
     FOREIGN KEY (resolved_by) REFERENCES users(id)
+  );
+
+
+  -- Versioned, append-only risk thresholds (see models/riskPolicyRepository.js).
+  -- Changing a threshold INSERTS a new version; old rows are never edited, so
+  -- every transaction's policy_version still points at the exact thresholds
+  -- that produced its decision. Thresholds are in SCORE units (calibrated
+  -- probability x 100). No rows = the built-in defaults apply (version 0).
+  -- Persistent, ordered real-time event log (see models/realtimeEventRepository.js).
+  -- The autoincrement id IS the replay cursor. 'simulation' events are stored
+  -- with source='simulation' and are never delivered as live transactions.
+  CREATE TABLE IF NOT EXISTS realtime_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_type TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'live',
+    user_id INTEGER,
+    risk_level TEXT,
+    payload TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+
+  -- Model change workflow + history (see models/modelChangeRepository.js).
+  CREATE TABLE IF NOT EXISTS model_change_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    action TEXT NOT NULL,
+    target_version TEXT NOT NULL,
+    from_version TEXT,
+    status TEXT NOT NULL DEFAULT 'pending_approval',
+    reason TEXT NOT NULL,
+    checklist TEXT NOT NULL DEFAULT '{}',
+    gate_report TEXT,
+    gate_report_at_apply TEXT,
+    acknowledged_gates TEXT,
+    requested_by INTEGER,
+    requested_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    decided_by INTEGER,
+    decided_at DATETIME,
+    decision_note TEXT,
+    applied_at DATETIME,
+    apply_result TEXT,
+    version INTEGER NOT NULL DEFAULT 1,
+    FOREIGN KEY (requested_by) REFERENCES users(id),
+    FOREIGN KEY (decided_by) REFERENCES users(id)
+  );
+
+  -- Runtime rollback-trigger evaluations (see services/modelHealthService.js).
+  CREATE TABLE IF NOT EXISTS model_health_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    model_version TEXT,
+    trigger_name TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '{}',
+    action_taken TEXT NOT NULL DEFAULT 'none',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+
+  -- Challenger scores recorded per real transaction, so a shadow model can
+  -- later be judged against analyst verdicts, not just agreement with the incumbent.
+  CREATE TABLE IF NOT EXISTS shadow_scores (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    transaction_id INTEGER NOT NULL,
+    shadow_version TEXT NOT NULL,
+    shadow_probability REAL NOT NULL,
+    incumbent_version TEXT,
+    incumbent_probability REAL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (transaction_id, shadow_version),
+    FOREIGN KEY (transaction_id) REFERENCES transactions(id)
+  );
+
+  CREATE TABLE IF NOT EXISTS risk_policy (
+    version INTEGER PRIMARY KEY AUTOINCREMENT,
+    medium_threshold REAL NOT NULL,
+    high_threshold REAL NOT NULL,
+    review_capacity_per_day INTEGER,
+    note TEXT NOT NULL,
+    created_by INTEGER,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (created_by) REFERENCES users(id)
   );
 
   -- Configurable fraud rules (feature: admin rule builder — see
@@ -124,6 +215,7 @@ const SQLITE_SCHEMA = `
     resolved_at DATETIME,
     updated_by INTEGER,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    version INTEGER NOT NULL DEFAULT 1,
     FOREIGN KEY (transaction_id) REFERENCES transactions(id),
     FOREIGN KEY (opened_by) REFERENCES users(id),
     FOREIGN KEY (updated_by) REFERENCES users(id)
@@ -253,6 +345,7 @@ const SQLITE_SCHEMA = `
     response_status INTEGER,
     response_body TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    locked_at TEXT,
     expires_at DATETIME NOT NULL,
     UNIQUE (user_id, idempotency_key),
     FOREIGN KEY (user_id) REFERENCES users(id)
@@ -352,6 +445,77 @@ const POSTGRES_SCHEMA = `
     assigned_to INTEGER REFERENCES users(id),
     resolved_by INTEGER REFERENCES users(id),
     resolved_at TIMESTAMPTZ,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+  );
+
+  -- Persistent, ordered real-time event log (see models/realtimeEventRepository.js).
+  -- The autoincrement id IS the replay cursor. 'simulation' events are stored
+  -- with source='simulation' and are never delivered as live transactions.
+  CREATE TABLE IF NOT EXISTS realtime_events (
+    id SERIAL PRIMARY KEY,
+    event_type TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'live',
+    user_id INTEGER,
+    risk_level TEXT,
+    payload TEXT NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+  );
+
+  -- Model change workflow + history (see models/modelChangeRepository.js).
+  CREATE TABLE IF NOT EXISTS model_change_requests (
+    id SERIAL PRIMARY KEY,
+    action TEXT NOT NULL,
+    target_version TEXT NOT NULL,
+    from_version TEXT,
+    status TEXT NOT NULL DEFAULT 'pending_approval',
+    reason TEXT NOT NULL,
+    checklist TEXT NOT NULL DEFAULT '{}',
+    gate_report TEXT,
+    gate_report_at_apply TEXT,
+    acknowledged_gates TEXT,
+    requested_by INTEGER REFERENCES users(id),
+    requested_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    decided_by INTEGER REFERENCES users(id),
+    decided_at TIMESTAMPTZ,
+    decision_note TEXT,
+    applied_at TIMESTAMPTZ,
+    apply_result TEXT,
+    version INTEGER NOT NULL DEFAULT 1,
+    CONSTRAINT mcr_action_chk CHECK (action <> '')
+  );
+
+  -- Runtime rollback-trigger evaluations (see services/modelHealthService.js).
+  CREATE TABLE IF NOT EXISTS model_health_events (
+    id SERIAL PRIMARY KEY,
+    model_version TEXT,
+    trigger_name TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '{}',
+    action_taken TEXT NOT NULL DEFAULT 'none',
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+  );
+
+  -- Challenger scores recorded per real transaction, so a shadow model can
+  -- later be judged against analyst verdicts, not just agreement with the incumbent.
+  CREATE TABLE IF NOT EXISTS shadow_scores (
+    id SERIAL PRIMARY KEY,
+    transaction_id INTEGER NOT NULL REFERENCES transactions(id),
+    shadow_version TEXT NOT NULL,
+    shadow_probability REAL NOT NULL,
+    incumbent_version TEXT,
+    incumbent_probability REAL,
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (transaction_id, shadow_version)
+  );
+
+  CREATE TABLE IF NOT EXISTS risk_policy (
+    version SERIAL PRIMARY KEY,
+    medium_threshold DOUBLE PRECISION NOT NULL,
+    high_threshold DOUBLE PRECISION NOT NULL,
+    review_capacity_per_day INTEGER,
+    note TEXT NOT NULL,
+    created_by INTEGER REFERENCES users(id),
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
   );
 
@@ -381,7 +545,8 @@ const POSTGRES_SCHEMA = `
     evidence_submitted_at TIMESTAMPTZ,
     resolved_at TIMESTAMPTZ,
     updated_by INTEGER REFERENCES users(id),
-    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    version INTEGER NOT NULL DEFAULT 1
   );
 
   CREATE TABLE IF NOT EXISTS step_up_challenges (
@@ -464,6 +629,7 @@ const POSTGRES_SCHEMA = `
     response_status INTEGER,
     response_body TEXT,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    locked_at TEXT,
     expires_at TIMESTAMPTZ NOT NULL,
     UNIQUE (user_id, idempotency_key)
   );
@@ -507,6 +673,17 @@ async function initSchema() {
 
   await db.exec(db.dialect === 'postgres' ? POSTGRES_SCHEMA : SQLITE_SCHEMA);
 
+  if (db.dialect === 'postgres') {
+    // Idempotent upgrade for Postgres databases created before these columns existed.
+    await db.exec('ALTER TABLE transactions ADD COLUMN IF NOT EXISTS model_probability DOUBLE PRECISION');
+    await db.exec('ALTER TABLE transactions ADD COLUMN IF NOT EXISTS policy_version INTEGER');
+    await db.exec('ALTER TABLE transactions ADD COLUMN IF NOT EXISTS ml_latency_ms INTEGER');
+    await db.exec('ALTER TABLE transactions ADD COLUMN IF NOT EXISTS is_synthetic INTEGER NOT NULL DEFAULT 0');
+    await db.exec('ALTER TABLE alerts ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1');
+    await db.exec('ALTER TABLE disputes ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1');
+    await db.exec('ALTER TABLE idempotency_keys ADD COLUMN IF NOT EXISTS locked_at TEXT');
+  }
+
   if (db.dialect === 'sqlite') {
     // Lightweight migration for SQLite dev DBs created before these
     // columns existed (Postgres deployments are always fresh, so this
@@ -530,6 +707,13 @@ async function initSchema() {
     // not at scoring time, so the 99% of transactions nobody ever looks
     // at don't pay for it.
     await addColumnIfMissing('transactions', 'plain_language_explanation', 'plain_language_explanation TEXT');
+    await addColumnIfMissing('transactions', 'model_probability', 'model_probability REAL');
+    await addColumnIfMissing('transactions', 'policy_version', 'policy_version INTEGER');
+    await addColumnIfMissing('transactions', 'ml_latency_ms', 'ml_latency_ms INTEGER');
+    await addColumnIfMissing('transactions', 'is_synthetic', 'is_synthetic INTEGER NOT NULL DEFAULT 0');
+    await addColumnIfMissing('alerts', 'version', 'version INTEGER NOT NULL DEFAULT 1');
+    await addColumnIfMissing('disputes', 'version', 'version INTEGER NOT NULL DEFAULT 1');
+    await addColumnIfMissing('idempotency_keys', 'locked_at', 'locked_at TEXT');
     // Account lockout columns (feature: login attempt lockout, see routes/auth.js)
     await addColumnIfMissing('users', 'failed_login_attempts', 'failed_login_attempts INTEGER NOT NULL DEFAULT 0');
     await addColumnIfMissing('users', 'locked_until', 'locked_until DATETIME');
@@ -578,6 +762,31 @@ async function initSchema() {
     await db.exec('CREATE INDEX IF NOT EXISTS idx_users_email_verification_token ON users(email_verification_token_hash)');
     await db.exec('CREATE INDEX IF NOT EXISTS idx_users_password_reset_token ON users(password_reset_token_hash)');
   }
+
+
+  // One alert per transaction, enforced by the database. Older databases may
+  // already contain duplicates (created by a double submit); keep the earliest
+  // alert of each transaction so the unique index can be created.
+  const dupes = await db.run('DELETE FROM alerts WHERE id NOT IN (SELECT MIN(id) FROM alerts GROUP BY transaction_id)');
+  if (dupes.changes > 0) logger.warn('Removed duplicate alerts before enforcing uniqueness', { removed: dupes.changes });
+  await db.exec('CREATE UNIQUE INDEX IF NOT EXISTS uq_alerts_transaction ON alerts(transaction_id)');
+  await db.exec('CREATE INDEX IF NOT EXISTS idx_realtime_events_user ON realtime_events(user_id, id)');
+  await db.exec('CREATE INDEX IF NOT EXISTS idx_model_change_requests_status ON model_change_requests(status)');
+  // One OPEN change per action at a time: two admins cannot both have a promotion in flight.
+  await db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS uq_model_change_open ON model_change_requests(action)
+                 WHERE status IN ('pending_approval', 'approved', 'applying')`);
+  await db.exec('CREATE INDEX IF NOT EXISTS idx_shadow_scores_version ON shadow_scores(shadow_version)');
+  await db.exec('CREATE INDEX IF NOT EXISTS idx_model_health_events_created ON model_health_events(created_at)');
+  await db.exec('CREATE INDEX IF NOT EXISTS idx_transactions_synthetic ON transactions(is_synthetic)');
+  await require('./decisionAuditSchema').initDecisionAuditSchema();
+  await require('./caseSchema').initCaseSchema();
+  await require('./investigationSchema').initInvestigationSchema();
+  await require('./ruleLifecycleSchema').initRuleLifecycleSchema();
+  await require('./verificationSchema').initVerificationSchema();
+  await require('./monitoringSchema').initMonitoringSchema();
+  await require('./feedbackSchema').initFeedbackSchema();
+  await require('./outboxSchema').initOutboxSchema();
+  await require('./performanceSchema').initPerformanceSchema();
 
   const admin = await db.get('SELECT id FROM users WHERE username = ?', ['admin']);
   if (!admin) {
