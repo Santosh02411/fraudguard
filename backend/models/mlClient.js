@@ -124,38 +124,77 @@ function mostCommon(arr) {
   return best;
 }
 
+/** An Error carrying a machine-readable failure class: timeout | unreachable | http_error | invalid_score. */
+function mlError(message, kind) {
+  const e = new Error(message);
+  e.kind = kind;
+  return e;
+}
+
 /**
  * Calls the ML service. Throws on failure/timeout so the caller can fall
  * back to the rule-based engine (see fraudEngine.js hybrid logic).
  */
-async function scoreWithML(txn, recentTxns, referenceTime) {
-  const payload = buildFeaturePayload(txn, recentTxns, referenceTime);
+async function scoreWithML(txn, recentTxns, referenceTime, policy, featurePayload) {
+  // `featurePayload` lets a RESCORE send the exact stored feature snapshot instead of re-deriving it.
+  const payload = featurePayload || buildFeaturePayload(txn, recentTxns, referenceTime);
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), ML_TIMEOUT_MS);
 
   try {
-    const response = await fetch(`${ML_SERVICE_URL}/predict`, {
+    // The ML service returns a PROBABILITY and makes no policy decision. The
+    // live thresholds are passed only so its shadow-model comparison log
+    // agrees with the policy actually in force.
+    const query = policy ? `?medium=${policy.medium_threshold}&high=${policy.high_threshold}` : '';
+    const response = await fetch(`${ML_SERVICE_URL}/predict${query}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(config.mlServiceApiKey ? { 'X-ML-Api-Key': config.mlServiceApiKey } : {}),
+      },
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
 
     if (!response.ok) {
-      throw new Error(`ML service responded with status ${response.status}`);
+      throw mlError(`ML service responded with status ${response.status}`, 'http_error');
     }
 
     const result = await response.json();
+    // Never trust the other service's output blindly: a 200 with a missing/garbled score must become a
+    // fallback (caller catches), not a NaN that silently turns into a risk decision.
+    const okProb = typeof result?.fraud_probability === 'number' && Number.isFinite(result.fraud_probability) && result.fraud_probability >= 0 && result.fraud_probability <= 1;
+    const okScore = typeof result?.fraud_score === 'number' && Number.isFinite(result.fraud_score) && result.fraud_score >= 0 && result.fraud_score <= 100;
+    if (!okProb && !okScore) throw mlError('ML service returned an invalid score', 'invalid_score');
+    // Backward compatible with a ML service that predates calibration: fall
+    // back to fraud_score/100 and mark it uncalibrated.
+    const probability = typeof result.fraud_probability === 'number' ? result.fraud_probability : result.fraud_score / 100;
     return {
-      fraud_score: result.fraud_score,
-      risk_level: result.risk_level,
-      is_fraud: result.is_fraud,
+      ml_calibrated: result.calibrated === true,
+      fraud_score: result.fraud_score,           // = calibrated probability x 100
+      model_probability: probability,            // calibrated P(fraud), 0-1
+      raw_probability: result.raw_probability ?? null,
+      calibrated: result.calibrated === true,
+      // NOTE: no risk_level / is_fraud here on purpose — turning a probability
+      // into a decision is the backend's risk policy (riskPolicyRepository).
       model_used: result.model_used,
       model_version: result.model_version,
+      // Challenger score, when a shadow model is active — recorded per
+      // transaction so it can later be judged against analyst verdicts.
+      shadow: result.shadow && typeof result.shadow.fraud_probability === 'number' ? result.shadow : null,
       top_factors: result.top_factors || [], // [{feature, shap_value, effect}]
+      // The exact feature payload the model scored — the hybrid layer's
+      // calibration guard (fraudEngine.js) reads amount/geo outliers from it.
+      features: payload,
+      // What the model silently filled in: inputs the caller did not send (schema defaults were used) and categorical
+      // values it never saw in training. Persisted by services/inferenceLog.js for the monitoring views.
+      feature_quality: result.feature_quality && typeof result.feature_quality === 'object' ? result.feature_quality : null,
       source: 'ml_model',
     };
+  } catch (err) {
+    if (!err.kind) err.kind = err.name === 'AbortError' ? 'timeout' : 'unreachable';
+    throw err;
   } finally {
     clearTimeout(timeout);
   }

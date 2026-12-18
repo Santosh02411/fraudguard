@@ -28,6 +28,7 @@
  */
 
 const db = require('../config/database');
+const { isUniqueViolation } = require('./idempotencyRepository');
 
 const STATUSES = ['opened', 'evidence_submitted', 'won', 'lost'];
 
@@ -77,11 +78,23 @@ async function openDispute({ transactionId, amountDisputed, reason, openedBy }) 
     err.code = 'ALREADY_DISPUTED';
     throw err;
   }
-  const { lastInsertRowid } = await db.insert(
-    `INSERT INTO disputes (transaction_id, status, amount_disputed, reason, opened_by, updated_by)
-     VALUES (?, 'opened', ?, ?, ?, ?)`,
-    [transactionId, amountDisputed, reason ?? null, openedBy, openedBy]
-  );
+  let lastInsertRowid;
+  try {
+    ({ lastInsertRowid } = await db.insert(
+      `INSERT INTO disputes (transaction_id, status, amount_disputed, reason, opened_by, updated_by)
+       VALUES (?, 'opened', ?, ?, ?, ?)`,
+      [transactionId, amountDisputed, reason ?? null, openedBy, openedBy]
+    ));
+  } catch (e) {
+    // The check above is only a fast path; transaction_id is UNIQUE, so two
+    // simultaneous openers cannot both succeed — the loser lands here.
+    if (isUniqueViolation(e)) {
+      const err = new Error(`Transaction ${transactionId} already has a dispute`);
+      err.code = 'ALREADY_DISPUTED';
+      throw err;
+    }
+    throw e;
+  }
   return findById(lastInsertRowid);
 }
 
@@ -92,12 +105,15 @@ async function openDispute({ transactionId, amountDisputed, reason, openedBy }) 
  * @param {{status: string, note?: string}} params
  * @param {number} updatedBy
  */
-async function transition(id, { status, note }, updatedBy) {
+async function transition(id, { status, note, expectedVersion }, updatedBy) {
   const current = await db.get('SELECT * FROM disputes WHERE id = ?', [id]);
   if (!current) return null;
+  if (expectedVersion !== undefined && expectedVersion !== null && current.version !== expectedVersion) {
+    throw versionConflict(current);
+  }
   assertValidTransition(current.status, status);
 
-  const sets = ['status = ?', 'updated_by = ?', 'updated_at = CURRENT_TIMESTAMP'];
+  const sets = ['status = ?', 'updated_by = ?', 'updated_at = CURRENT_TIMESTAMP', 'version = version + 1'];
   const params = [status, updatedBy];
 
   if (status === 'evidence_submitted') {
@@ -107,16 +123,35 @@ async function transition(id, { status, note }, updatedBy) {
     sets.push('resolved_at = CURRENT_TIMESTAMP', 'resolution_note = ?');
     params.push(note ?? null);
   }
-  params.push(id);
-
-  await db.run(`UPDATE disputes SET ${sets.join(', ')} WHERE id = ?`, params);
+  // Compare-and-set on the version we validated against: if another
+  // investigator moved the case between our read and this write, nothing
+  // is updated and we report a conflict instead of overwriting them.
+  params.push(id, current.version);
+  const { changes } = await db.run(`UPDATE disputes SET ${sets.join(', ')} WHERE id = ? AND version = ?`, params);
+  if (changes === 0) {
+    const latest = await findById(id);
+    throw versionConflict(latest);
+  }
   return findById(id);
 }
 
+function versionConflict(current) {
+  const err = new Error(`This dispute was changed by someone else (now "${current.status}", version ${current.version}). Reload and retry.`);
+  err.code = 'VERSION_CONFLICT';
+  err.current = current;
+  return err;
+}
+
 /** Admin case list, newest first, optionally filtered by status. */
-async function list({ status } = {}) {
-  const where = status ? 'WHERE d.status = ?' : '';
-  const params = status ? [status] : [];
+async function list({ status, userId, limit } = {}) {
+  // Ownership is a SQL condition (transactions.user_id), not a per-row lookup in the route. `limit` is always applied
+  // by callers; the default keeps a forgotten limit from returning an unbounded table.
+  const conds = [];
+  const params = [];
+  if (status) { conds.push('d.status = ?'); params.push(status); }
+  if (userId !== undefined) { conds.push('t.user_id = ?'); params.push(userId); }
+  const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+  params.push(Math.min(Number(limit) || 1001, 100001));
   return db.all(`
     SELECT d.*, t.merchant, t.amount as transaction_amount, u.username as account_username,
       opener.username as opened_by_username
@@ -125,7 +160,8 @@ async function list({ status } = {}) {
     JOIN users u ON t.user_id = u.id
     LEFT JOIN users opener ON d.opened_by = opener.id
     ${where}
-    ORDER BY d.opened_at DESC
+    ORDER BY d.opened_at DESC, d.id DESC
+    LIMIT ?
   `, params);
 }
 

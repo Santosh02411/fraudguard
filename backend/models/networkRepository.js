@@ -199,43 +199,11 @@ async function detectRings({ minSize = 2 } = {}) {
  * this per-request.
  */
 async function networkRiskForTransaction(txn, userId) {
-  if (!txn.device_fingerprint && !txn.ip_address) {
-    return { triggered: false, hardOverride: false, ring: null };
-  }
-
-  const rings = await detectRings({ minSize: 2 });
-  let ring = rings.find((r) => r.members.some((m) => m.user_id === userId));
-
-  if (!ring) {
-    // Not yet linked via this user's own history — does the CURRENT
-    // transaction's device/IP already belong to a different account?
-    const others = await db.all(
-      `SELECT DISTINCT user_id FROM transactions
-       WHERE user_id != ? AND (
-         (? IS NOT NULL AND device_fingerprint = ?) OR
-         (? IS NOT NULL AND ip_address = ?)
-       )`,
-      [userId, txn.device_fingerprint || null, txn.device_fingerprint || null, txn.ip_address || null, txn.ip_address || null]
-    );
-    if (others.length > 0) {
-      const otherIds = new Set(others.map((r) => r.user_id));
-      const existingRing = rings.find((r) => r.members.some((m) => otherIds.has(m.user_id)));
-      ring = existingRing
-        ? { ...existingRing, size: existingRing.size + 1 } // this account would join it
-        : { size: otherIds.size + 1, confirmed_fraud_members: [] };
-    }
-  }
-
-  if (!ring) return { triggered: false, hardOverride: false, ring: null };
-
-  const hasConfirmedFraud = (ring.confirmed_fraud_members || []).length > 0;
-  const isLargeCluster = ring.size >= RING_SIZE_ALERT_THRESHOLD;
-
-  return {
-    triggered: hasConfirmedFraud || isLargeCluster,
-    hardOverride: hasConfirmedFraud,
-    ring: { size: ring.size, confirmed_fraud_members: ring.confirmed_fraud_members || [] },
-  };
+  // Delegates to the relationship layer: strong, hub-suppressed links only. The old
+  // implementation below (any shared device/IP, rebuilt from every row, hard override on a
+  // single hop) treated common/public identifiers as proof and is kept only as detectRings()
+  // for the legacy admin listing.
+  return require('../services/relationshipService').networkRiskForTransaction(txn, userId);
 }
 
 module.exports = { detectRings, networkRiskForTransaction, RING_SIZE_ALERT_THRESHOLD };

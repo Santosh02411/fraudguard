@@ -19,13 +19,17 @@ function generateToken() {
 }
 
 /** @param {{transactionId: number, method?: string}} params */
-async function createChallenge({ transactionId, method = 'otp' }) {
+async function createChallenge({ transactionId, method = 'otp', ttlMs = config.stepUpChallengeTtlMs, policyVersion = null, riskLevel = null, amount = null }) {
   const token = generateToken();
-  const expiresAt = new Date(Date.now() + config.stepUpChallengeTtlMs).toISOString();
+  const expiresAt = new Date(Date.now() + ttlMs).toISOString();
   const { lastInsertRowid } = await db.insert(
-    `INSERT INTO step_up_challenges (transaction_id, status, method, challenge_token, expires_at)
-     VALUES (?, 'pending', ?, ?, ?)`,
-    [transactionId, method, token, expiresAt]
+    `INSERT INTO step_up_challenges (transaction_id, status, method, challenge_token, expires_at, policy_version, risk_level, amount)
+     VALUES (?, 'pending', ?, ?, ?, ?, ?, ?)`,
+    [transactionId, method, token, expiresAt, policyVersion, riskLevel, amount]
+  );
+  await db.run(
+    'INSERT INTO verification_events (challenge_id, transaction_id, kind, actor, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    [lastInsertRowid, transactionId, 'issued', 'system', JSON.stringify({ expires_at: expiresAt, policy_version: policyVersion, risk_level: riskLevel }), new Date().toISOString()]
   );
   return findById(lastInsertRowid);
 }
@@ -62,14 +66,16 @@ async function expireIfDue(challenge) {
   return challenge;
 }
 
+/** Both resolvers are compare-and-set on status = 'pending': of several
+ * simultaneous verify calls exactly one wins; the rest see `won: false`. */
 async function markVerified(id) {
-  await db.run("UPDATE step_up_challenges SET status = 'verified', verified_at = CURRENT_TIMESTAMP WHERE id = ?", [id]);
-  return findById(id);
+  const { changes } = await db.run("UPDATE step_up_challenges SET status = 'verified', verified_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'pending'", [id]);
+  return { won: changes === 1, challenge: await findById(id) };
 }
 
 async function markFailed(id) {
-  await db.run("UPDATE step_up_challenges SET status = 'failed' WHERE id = ?", [id]);
-  return findById(id);
+  const { changes } = await db.run("UPDATE step_up_challenges SET status = 'failed' WHERE id = ? AND status = 'pending'", [id]);
+  return { won: changes === 1, challenge: await findById(id) };
 }
 
 module.exports = { createChallenge, findById, findByTransactionId, findByToken, isExpired, expireIfDue, markVerified, markFailed };

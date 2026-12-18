@@ -22,6 +22,7 @@
  */
 
 const db = require('../config/database');
+const ruleSetRepository = require('./ruleSetRepository');
 
 const RULE_TYPES = ['blacklist_merchant', 'blacklist_location', 'blacklist_device', 'blacklist_ip', 'amount_cap'];
 
@@ -45,6 +46,7 @@ async function createRule({ rule_type, value, threshold, reason, createdBy }) {
      VALUES (?, ?, ?, ?, ?, ?)`,
     [rule_type, value ?? null, threshold ?? null, reason ?? null, createdBy, createdBy]
   );
+  await ruleSetRepository.captureIfChanged({ by: createdBy, note: `rule created: ${rule_type}` });
   return findById(lastInsertRowid);
 }
 
@@ -58,11 +60,14 @@ async function updateRule(id, { value, threshold, enabled, reason }, updatedBy) 
   if (reason !== undefined) { sets.push('reason = ?'); params.push(reason); }
   params.push(id);
   await db.run(`UPDATE fraud_rules SET ${sets.join(', ')} WHERE id = ?`, params);
+  await ruleSetRepository.captureIfChanged({ by: updatedBy, note: `rule ${id} updated` });
   return findById(id);
 }
 
-async function deleteRule(id) {
-  return db.run('DELETE FROM fraud_rules WHERE id = ?', [id]);
+async function deleteRule(id, deletedBy = null) {
+  const result = await db.run('DELETE FROM fraud_rules WHERE id = ?', [id]);
+  await ruleSetRepository.captureIfChanged({ by: deletedBy, note: `rule ${id} deleted` });
+  return result;
 }
 
 /**
@@ -101,9 +106,19 @@ async function seedDefaultsIfEmpty(seededByUserId) {
  * rule meant to turn off the cap, not to reactivate a value they can no
  * longer see or edit.
  */
+/** The rules in force AND the version they are recorded under (captured now if they changed unnoticed). */
+async function getActiveRuleSet() {
+  const [config, version] = await Promise.all([getActiveRuleConfig(), ruleSetRepository.captureIfChanged({ note: 'detected change made outside the API' })]);
+  return { config, version: version.id, hash: version.hash };
+}
+
 async function getActiveRuleConfig() {
   const rows = await db.all('SELECT rule_type, value, threshold FROM fraud_rules WHERE enabled = 1');
+  return configFromRows(rows);
+}
 
+/** Shapes enabled rule rows into the object fraudEngine.checkHardRules consumes. Shared with the rule simulator so both see rules identically. */
+function configFromRows(rows) {
   const config = { blacklistedMerchants: [], blacklistedLocations: [], blacklistedDevices: [], blacklistedIps: [], absoluteAmountCap: Infinity };
   for (const row of rows) {
     switch (row.rule_type) {
@@ -150,4 +165,5 @@ async function previewImpact({ rule_type, value, threshold }) {
   return { matched_count: Number(count), sample };
 }
 
-module.exports = { RULE_TYPES, listRules, findById, createRule, updateRule, deleteRule, seedDefaultsIfEmpty, getActiveRuleConfig, previewImpact };
+module.exports = {
+  configFromRows, getActiveRuleSet, RULE_TYPES, listRules, findById, createRule, updateRule, deleteRule, seedDefaultsIfEmpty, getActiveRuleConfig, previewImpact };

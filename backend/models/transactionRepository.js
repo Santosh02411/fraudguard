@@ -11,18 +11,6 @@ function parseRow(t) {
 }
 
 /**
- * Total count comes along for the ride via `COUNT(*) OVER()`, so a page
- * of rows and the count needed for pagination metadata cost one query
- * instead of two. Every row carries the same `total` value; it's pulled
- * off the first row (0 when the page is empty, since there's no row to
- * read it from).
- */
-function splitTotal(rows) {
-  const total = rows.length > 0 ? Number(rows[0].total) : 0;
-  return { rows: rows.map(({ total: _total, ...rest }) => rest), total };
-}
-
-/**
  * Builds the shared WHERE clause + params for the filter fields both
  * forUser and allWithUsername accept — the "ops tool" filter bar
  * (merchant, category, risk level, amount range, date range). See
@@ -65,29 +53,27 @@ function buildFilterClause(filters, baseConditions, baseParams, alias = '') {
   return { where: conditions.join(' AND '), params };
 }
 
+// Page + count are two queries on purpose. `COUNT(*) OVER()` forces the database to materialise and sort EVERY
+// matching row just to return one page; with an index on created_at the page query can stop after LIMIT rows,
+// and the count is a cheap index-only count.
 async function forUser(userId, { page = 1, limit = 100, ...filters } = {}) {
   const offset = (page - 1) * limit;
   const { where, params } = buildFilterClause(filters, ['user_id = ?'], [userId]);
-  const rows = await db.all(
-    `SELECT *, COUNT(*) OVER() as total FROM transactions
-     WHERE ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`,
-    [...params, limit, offset]
-  );
-  const { rows: pageRows, total } = splitTotal(rows);
-  return { rows: pageRows.map(parseRow), total };
+  const [rows, count] = await Promise.all([
+    db.all(`SELECT * FROM transactions WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`, [...params, limit, offset]),
+    db.get(`SELECT COUNT(*) AS total FROM transactions WHERE ${where}`, params),
+  ]);
+  return { rows: rows.map(parseRow), total: Number(count.total) };
 }
 
 async function allWithUsername({ page = 1, limit = 100, ...filters } = {}) {
   const offset = (page - 1) * limit;
   const { where, params } = buildFilterClause(filters, ['1=1'], [], 't');
-  const rows = await db.all(`
-    SELECT t.*, u.username, COUNT(*) OVER() as total FROM transactions t
-    JOIN users u ON t.user_id = u.id
-    WHERE ${where}
-    ORDER BY t.created_at DESC LIMIT ? OFFSET ?
-  `, [...params, limit, offset]);
-  const { rows: pageRows, total } = splitTotal(rows);
-  return { rows: pageRows.map(parseRow), total };
+  const [rows, count] = await Promise.all([
+    db.all(`SELECT t.*, u.username FROM transactions t JOIN users u ON t.user_id = u.id WHERE ${where} ORDER BY t.created_at DESC, t.id DESC LIMIT ? OFFSET ?`, [...params, limit, offset]),
+    db.get(`SELECT COUNT(*) AS total FROM transactions t WHERE ${where}`, params),
+  ]);
+  return { rows: rows.map(parseRow), total: Number(count.total) };
 }
 
 /**
@@ -130,31 +116,20 @@ async function recentForUser(userId, { before, limit = 20 } = {}) {
  * which is exactly the "feedback loop doesn't close" gap this fixes.
  */
 async function fraudDeviceAndIpBlacklist({ before } = {}) {
-  const beforeClause = before ? 'AND t.created_at < ?' : '';
-  const baseWhere = `
-    (a.verdict = 'confirmed_fraud' OR (t.is_fraud = 1 AND (a.verdict IS NULL OR a.verdict != 'false_positive')))
-    ${beforeClause}
-  `;
-  const deviceSql = `
-    SELECT DISTINCT t.device_fingerprint FROM transactions t
-    LEFT JOIN alerts a ON a.transaction_id = t.id
-    WHERE t.device_fingerprint IS NOT NULL AND ${baseWhere}
-  `;
-  const ipSql = `
-    SELECT DISTINCT t.ip_address FROM transactions t
-    LEFT JOIN alerts a ON a.transaction_id = t.id
-    WHERE t.ip_address IS NOT NULL AND ${baseWhere}
-  `;
-  const params = before ? [before] : [];
-
-  const [devices, ips] = await Promise.all([
-    db.all(deviceSql, params),
-    db.all(ipSql, params),
-  ]);
-  return {
-    devices: new Set(devices.map((r) => r.device_fingerprint)),
-    ips: new Set(ips.map((r) => r.ip_address)),
-  };
+  // Runs on EVERY scored transaction, so it must not scan the table. Two selective branches instead of one OR over a
+  // LEFT JOIN: (1) analyst-confirmed fraud, found through the partial index on alerts.verdict; (2) scored fraud
+  // (partial index on is_fraud = 1) that no analyst has overturned. UNION de-duplicates. Same result as the old query.
+  const bt = before ? 'AND t.created_at < ?' : '';
+  const branch = (col) => `
+    SELECT t.${col} AS v FROM alerts a JOIN transactions t ON t.id = a.transaction_id
+     WHERE a.verdict = 'confirmed_fraud' AND t.${col} IS NOT NULL ${bt}
+    UNION
+    SELECT t.${col} AS v FROM transactions t
+     WHERE t.is_fraud = 1 AND t.${col} IS NOT NULL ${bt}
+       AND NOT EXISTS (SELECT 1 FROM alerts a WHERE a.transaction_id = t.id AND a.verdict = 'false_positive')`;
+  const params = before ? [before, before] : [];
+  const [devices, ips] = await Promise.all([db.all(branch('device_fingerprint'), params), db.all(branch('ip_address'), params)]);
+  return { devices: new Set(devices.map((r) => r.v)), ips: new Set(ips.map((r) => r.v)) };
 }
 
 /**
@@ -168,7 +143,10 @@ async function insert(txn) {
     'device_fingerprint', 'ip_address',
     'is_fraud', 'fraud_score', 'risk_level', 'fraud_reasons',
     'scoring_method', 'model_version', 'hard_flag_triggered', 'shap_explanation',
+    'model_probability', 'policy_version', 'ml_latency_ms', 'is_synthetic',
     'status',
+    'verification_action', 'verification_mode', 'verification_policy_version', 'verification_enforced', 'verification_note',
+    'geo_velocity_status', 'geo_distance_km', 'geo_required_kmh',
   ];
   const values = [
     txn.user_id, txn.amount, txn.merchant, txn.category, txn.location, txn.card_type,
@@ -177,7 +155,11 @@ async function insert(txn) {
     txn.scoring_method || 'rule_engine', txn.model_version || null,
     txn.hard_flag_triggered ? JSON.stringify(txn.hard_flag_triggered) : null,
     JSON.stringify(txn.shap_explanation || []),
+    txn.model_probability ?? null, txn.policy_version ?? null, txn.ml_latency_ms ?? null, txn.is_synthetic ? 1 : 0,
     txn.status || 'completed',
+    txn.verification_action ?? null, txn.verification_mode ?? null, txn.verification_policy_version ?? null,
+    txn.verification_enforced === undefined || txn.verification_enforced === null ? null : (txn.verification_enforced ? 1 : 0), txn.verification_note ?? null,
+    txn.geo_velocity_status ?? null, txn.geo_distance_km ?? null, txn.geo_required_kmh ?? null,
   ];
   if (txn.created_at) {
     cols.push('created_at');
@@ -207,7 +189,12 @@ async function savePlainLanguageExplanation(id, text) {
  * 'pending_step_up' once the challenge is resolved ('completed' on
  * success, 'blocked' on failure).
  */
-async function updateStatus(id, status) {
+async function updateStatus(id, status, { onlyFrom } = {}) {
+  // `onlyFrom` makes this a compare-and-set: it applies only while the
+  // transaction is still in that status (changes === 0 otherwise).
+  if (onlyFrom) {
+    return db.run('UPDATE transactions SET status = ? WHERE id = ? AND status = ?', [status, id, onlyFrom]);
+  }
   return db.run('UPDATE transactions SET status = ? WHERE id = ?', [status, id]);
 }
 

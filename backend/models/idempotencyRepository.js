@@ -20,9 +20,23 @@ async function find(userId, key) {
  * instead of both proceeding to double-submit the transaction. */
 async function reserve({ userId, key, requestHash, expiresAt }) {
   return db.insert(
-    'INSERT INTO idempotency_keys (user_id, idempotency_key, request_hash, status, expires_at) VALUES (?, ?, ?, \'pending\', ?)',
-    [userId, key, requestHash, expiresAt]
+    'INSERT INTO idempotency_keys (user_id, idempotency_key, request_hash, status, locked_at, expires_at) VALUES (?, ?, ?, \'pending\', ?, ?)',
+    [userId, key, requestHash, new Date().toISOString(), expiresAt]
   );
+}
+
+/** A 'pending' reservation whose owner died (crash, killed worker) would
+ * block its key until expiry. Once it is older than `staleAfterMs` another
+ * request may take it over. Compare-and-set on the row: of several
+ * simultaneous takers exactly one sees changes === 1. */
+async function takeOverStale(id, { requestHash, staleAfterMs }) {
+  const now = new Date();
+  const cutoff = new Date(now.getTime() - staleAfterMs).toISOString();
+  const { changes } = await db.run(
+    "UPDATE idempotency_keys SET request_hash = ?, locked_at = ? WHERE id = ? AND status = 'pending' AND (locked_at IS NULL OR locked_at < ?)",
+    [requestHash, now.toISOString(), id, cutoff]
+  );
+  return changes === 1;
 }
 
 async function complete(id, responseStatus, responseBody) {
@@ -44,4 +58,4 @@ function isUniqueViolation(err) {
   return err?.code === '23505' /* Postgres */ || /SQLITE_CONSTRAINT/.test(err?.code || '') /* better-sqlite3 */;
 }
 
-module.exports = { find, reserve, complete, remove, isUniqueViolation };
+module.exports = { find, reserve, takeOverStale, complete, remove, isUniqueViolation };

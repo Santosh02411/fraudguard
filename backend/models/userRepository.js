@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { isDemoEmail } = require('../config/demo');
 const bcrypt = require('bcryptjs');
 const db = require('../config/database');
 
@@ -61,6 +62,7 @@ async function listWithStats() {
   // every caller gets the same JS types regardless of dialect.
   return rows.map((r) => ({
     ...r,
+    is_demo: isDemoEmail(r.email),
     total_transactions: Number(r.total_transactions),
     fraud_count: Number(r.fraud_count),
     fraud_rate: Number(r.fraud_rate),
@@ -79,6 +81,11 @@ async function count() {
 /** Non-admin user ids — used by realtime/simulator.js to pick a random
  * account to attribute a synthetic transaction to. Excludes admins so
  * the demo feed doesn't inflate the admin account's own history. */
+async function listDemoUserIds() {
+  const rows = await db.all("SELECT id FROM users WHERE role != 'admin' AND LOWER(email) LIKE ?", ['%@demo.fraudguard.io']);
+  return rows.map((r) => r.id);
+}
+
 async function listNonAdminIds() {
   const rows = await db.all("SELECT id FROM users WHERE role != 'admin'");
   return rows.map((r) => r.id);
@@ -235,7 +242,7 @@ async function anonymize(id) {
 module.exports = {
   findByUsernameOrEmail, findByUsername, findById, findByIdFull, findByEmail,
   create, listWithStats, updateRole, count,
-  listNonAdminIds, incrementFailedAttempts, lockAccount, resetLoginAttempts,
+  listNonAdminIds, listDemoUserIds, incrementFailedAttempts, lockAccount, resetLoginAttempts,
   setEmailVerificationToken, findByEmailVerificationTokenHash, markEmailVerified,
   setPasswordResetToken, findByPasswordResetTokenHash, updatePassword, updateEmail,
   setPendingTotpSecret, enableTotp, disableTotp, updateBackupCodes, anonymize,

@@ -37,7 +37,8 @@
  * all included.
  */
 
-const { scoreWithML } = require('./mlClient');
+const { scoreWithML, buildFeaturePayload } = require('./mlClient');
+const { levelFor, DEFAULT_POLICY, RULE_ENGINE_POLICY } = require('./riskPolicy');
 const logger = require('../config/logger');
 
 const HIGH_RISK_MERCHANTS = ['Casino', 'Gambling', 'CryptoExchange', 'WireTransfer'];
@@ -190,20 +191,56 @@ function analyzeTransaction(txn, recentTxns = [], referenceTime) {
  *   builder), from models/fraudRuleRepository.js's getActiveRuleConfig().
  *   Defaults to the original hardcoded HARD_RULES_CONFIG so existing
  *   callers/tests keep working unchanged.
+ * @param {{version: number, medium_threshold: number, high_threshold: number}} [policy] -
+ *   the admin risk policy in force (models/riskPolicyRepository.js getActive()).
+ *   Turns the model's calibrated probability into low/medium/high. The result
+ *   keeps the three things apart: `model_probability` (the model's calibrated
+ *   P(fraud)), `risk_level`/`is_fraud` (the policy decision) and — later, on
+ *   the alert — the confirmed outcome.
  */
-async function analyzeTransactionHybrid(txn, recentTxns = [], dynamicBlacklist = {}, referenceTime, networkRisk = { triggered: false }, ruleConfig = HARD_RULES_CONFIG) {
+async function analyzeTransactionHybrid(txn, recentTxns = [], dynamicBlacklist = {}, referenceTime, networkRisk = { triggered: false }, ruleConfig = HARD_RULES_CONFIG, policy = DEFAULT_POLICY, options = {}) {
+  // The ML call is timed and its outcome recorded on the result
+  // (ml_latency_ms / ml_error / shadow): the model-health rollback triggers
+  // (services/modelHealthService.js) are computed from exactly these.
+  let mlResult = null;
+  let mlError = null;
+  let mlErrorKind = null;
+  // Derived BEFORE the call so a decision can store exactly what the model was (or would have been) given,
+  // even when the ML service fails. Behavioural features only: no raw IP or device fingerprint.
+  const featurePayload = options.featurePayload || buildFeaturePayload(txn, recentTxns, referenceTime);
+  const startedAt = Date.now();
+  try {
+    mlResult = await scoreWithML(txn, recentTxns, referenceTime, policy, featurePayload);
+  } catch (err) {
+    mlError = err.message;
+    mlErrorKind = err.kind || 'unreachable';
+    logger.warn('ML service unavailable, using rule-engine fallback', { error: mlError });
+  }
+  const mlLatencyMs = Date.now() - startedAt;
+
+  const result = decide(txn, recentTxns, dynamicBlacklist, referenceTime, networkRisk, ruleConfig, policy, mlResult);
+  return {
+    ...result,
+    ml_latency_ms: mlLatencyMs,
+    ml_error: mlError,
+    ml_error_kind: mlErrorKind,
+    ml_feature_quality: mlResult?.feature_quality || null,
+    shadow: mlResult?.shadow || null,
+    // Evidence for the decision audit trail (services/decisionSnapshot.js):
+    feature_snapshot: featurePayload,
+    ml_calibrated: mlResult ? mlResult.ml_calibrated === true : null,
+    ml_raw_probability: mlResult?.raw_probability ?? null,
+    policy_used: { version: policy.version, medium_threshold: policy.medium_threshold, high_threshold: policy.high_threshold },
+    network_signal: networkRisk && networkRisk.triggered
+      ? { triggered: true, hard_override: !!networkRisk.hardOverride, ring_size: networkRisk.ring?.size ?? null, confirmed_fraud_accounts: (networkRisk.ring?.confirmed_fraud_members || []).length }
+      : { triggered: false },
+  };
+}
+
+function decide(txn, recentTxns, dynamicBlacklist, referenceTime, networkRisk, ruleConfig, policy, mlResult) {
   const hardCheck = checkHardRules(txn, dynamicBlacklist, ruleConfig);
   const ruleResult = analyzeTransaction(txn, recentTxns, referenceTime);
   const networkCheck = checkNetworkRisk(networkRisk);
-
-  let mlResult = null;
-  let mlError = null;
-  try {
-    mlResult = await scoreWithML(txn, recentTxns, referenceTime);
-  } catch (err) {
-    mlError = err.message;
-    logger.warn('ML service unavailable, using rule-engine fallback', { error: mlError });
-  }
 
   const mlReasons = mlResult
     ? (mlResult.top_factors || [])
@@ -225,6 +262,10 @@ async function analyzeTransactionHybrid(txn, recentTxns = [], dynamicBlacklist =
       model_used: mlResult?.model_used || null,
       model_version: mlResult?.model_version || null,
       ml_score_for_reference: mlResult?.fraud_score ?? null,
+      // Kept even though a hard rule decided: lets analytics ask "would the
+      // model alone have flagged this?" (see services/riskPolicyAnalytics.js).
+      model_probability: modelProbability(mlResult),
+      policy_version: policy.version,
       rule_engine_score: ruleResult.fraud_score,
       shap_explanation: mlResult?.top_factors || [],
     };
@@ -237,16 +278,20 @@ async function analyzeTransactionHybrid(txn, recentTxns = [], dynamicBlacklist =
   // policy violation — but it does add its own reason and a score bump,
   // since a probabilistic model trained on per-account behavior has no
   // way to know about this cross-account pattern on its own. ---
+  // The ML service returns a probability only; the DECISION is the policy's.
+  const mlLevel = mlResult ? levelFor(mlResult.fraud_score, policy) : null;
   const base = mlResult
     ? {
         fraud_score: mlResult.fraud_score,
-        risk_level: mlResult.risk_level,
-        is_fraud: mlResult.is_fraud,
+        risk_level: mlLevel,
+        is_fraud: mlLevel === 'high' ? 1 : 0,
         fraud_reasons: dedupe([...mlReasons, ...ruleResult.fraud_reasons]),
         scoring_method: 'ml_model',
         hard_flag_triggered: null,
         model_used: mlResult.model_used,
         model_version: mlResult.model_version,
+        model_probability: modelProbability(mlResult),
+        policy_version: policy.version,
         rule_engine_score: ruleResult.fraud_score, // kept for comparison/debugging
         shap_explanation: mlResult.top_factors || [],
       }
@@ -256,21 +301,76 @@ async function analyzeTransactionHybrid(txn, recentTxns = [], dynamicBlacklist =
         hard_flag_triggered: null,
         model_used: null,
         model_version: null,
+        model_probability: null, // the model did not score this transaction
+        policy_version: policy.version,
         shap_explanation: [],
       };
 
+  const guarded = applyCalibrationGuard(base, mlResult?.features, recentTxns.length, txn.amount, policy);
+
   if (networkCheck.triggered) {
-    const boostedScore = Math.min(100, base.fraud_score + NETWORK_WATCH_SCORE_BOOST);
+    const boostedScore = Math.min(100, guarded.fraud_score + NETWORK_WATCH_SCORE_BOOST);
     return {
-      ...base,
+      ...guarded,
       fraud_score: boostedScore,
-      risk_level: scoreToRiskLevel(boostedScore),
-      fraud_reasons: dedupe([...base.fraud_reasons, ...networkCheck.reasons]),
-      scoring_method: `${base.scoring_method}+network_watch`,
+      risk_level: levelForBase(guarded, boostedScore, policy),
+      fraud_reasons: dedupe([...guarded.fraud_reasons, ...networkCheck.reasons]),
+      scoring_method: `${guarded.scoring_method}+network_watch`,
     };
   }
 
-  return base;
+  return guarded;
+}
+
+
+// --- Calibration guard: the model's out-of-distribution blind spot ------
+//
+// In the training data a LEGITIMATE big-ticket purchase is at most ~3-6x
+// the user's normal spend, so a tree model has never seen a 20-30x
+// outlier from an otherwise "clean" session (known device, known IP,
+// home city) and scores it as flat/low — fraud in the data always
+// co-occurred with a new device/IP, a high-risk category or a location
+// jump. A sudden purchase far outside anything the account has done is a
+// classic account-takeover / stolen-card pattern regardless of how clean
+// the rest of the session looks, so these guards set a FLOOR (never lower
+// a score the model already raised) at the policy's MEDIUM threshold and say why.
+const GUARD_RATIO_OUTLIER = 8;            // amount >= 8x the user's own median
+const GUARD_GEO_DISTANCE_KM = 2000;       // far from the account's home location...
+const GUARD_GEO_RATIO = 4;                // ...combined with >= 4x normal spend
+const GUARD_THIN_HISTORY_MIN_TXNS = 3;    // below this, no per-user baseline exists
+const GUARD_THIN_HISTORY_AMOUNT = 1500;   // so judge the absolute amount instead
+
+function calibrationFloorReasons(features, historyCount, amount) {
+  if (!features) return [];
+  const reasons = [];
+  if (historyCount >= GUARD_THIN_HISTORY_MIN_TXNS) {
+    const ratio = features.ratio_to_median_purchase_price || 1;
+    if (ratio >= GUARD_RATIO_OUTLIER) {
+      reasons.push(`Amount is ${ratio.toFixed(1)}x this account's usual spend — far outside its normal range`);
+    } else if (features.distance_from_home >= GUARD_GEO_DISTANCE_KM && ratio >= GUARD_GEO_RATIO) {
+      reasons.push(
+        `Purchase ${Math.round(features.distance_from_home).toLocaleString('en-US')} km from home at ${ratio.toFixed(1)}x this account's usual spend`
+      );
+    }
+  } else if (amount >= GUARD_THIN_HISTORY_AMOUNT) {
+    reasons.push(`Large purchase ($${Number(amount).toFixed(2)}) on an account with too little history to establish a baseline`);
+  }
+  return reasons;
+}
+
+function applyCalibrationGuard(base, features, historyCount, amount, policy = DEFAULT_POLICY) {
+  if (base.scoring_method !== 'ml_model' || base.fraud_score >= policy.medium_threshold) return base;
+  const reasons = calibrationFloorReasons(features, historyCount, amount);
+  if (!reasons.length) return base;
+  return {
+    ...base,
+    fraud_score: policy.medium_threshold,
+    risk_level: levelFor(policy.medium_threshold, policy),
+    is_fraud: 0,
+    fraud_reasons: dedupe([...base.fraud_reasons, ...reasons]),
+    scoring_method: 'ml_model+calibration_floor',
+    ml_score_for_reference: base.fraud_score,
+  };
 }
 
 // --- Network-risk layer: shared-identifier graph (see networkRepository.js) ---
@@ -299,10 +399,17 @@ function checkNetworkRisk(networkRisk = { triggered: false }) {
   return { triggered: true, hardOverride: !!networkRisk.hardOverride, reasons };
 }
 
-function scoreToRiskLevel(score) {
-  if (score >= 70) return 'high';
-  if (score >= 40) return 'medium';
-  return 'low';
+// Which thresholds apply depends on what kind of score this is: a calibrated
+// model probability uses the admin risk policy; a rule-engine point total
+// (fallback) keeps the rule engine's own fixed bands.
+function levelForBase(base, score, policy) {
+  return levelFor(score, String(base.scoring_method).startsWith('ml_model') ? policy : RULE_ENGINE_POLICY);
+}
+
+function modelProbability(mlResult) {
+  if (!mlResult) return null;
+  if (typeof mlResult.model_probability === 'number') return mlResult.model_probability;
+  return typeof mlResult.fraud_score === 'number' ? mlResult.fraud_score / 100 : null;
 }
 
 function humanizeFeature(name) {
@@ -317,4 +424,4 @@ function dedupe(arr) {
   return [...new Set(arr)];
 }
 
-module.exports = { analyzeTransaction, analyzeTransactionHybrid, checkHardRules, checkNetworkRisk };
+module.exports = { analyzeTransaction, analyzeTransactionHybrid, checkHardRules, checkNetworkRisk, NETWORK_WATCH_SCORE_BOOST, RULE_ENGINE_POLICY };
