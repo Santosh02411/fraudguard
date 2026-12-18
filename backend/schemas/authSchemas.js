@@ -1,4 +1,15 @@
 const { z } = require('zod');
+const { isDemoEmail } = require('../config/demo');
+
+// Real people can't register (or change to) an address on the reserved demo
+// domain, so a demo account can never be mistaken for — or deleted as — a
+// real customer (see config/demo.js).
+const realEmail = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .email('Invalid email address')
+  .refine((e) => !isDemoEmail(e), 'This email domain is reserved');
 
 // Password strength (feature: password strength rules). Each rule is a
 // separate check so a failing password reports every rule it misses at
@@ -16,7 +27,7 @@ const password = z
 
 const register = z.object({
   username: z.string().trim().min(3, 'Username must be at least 3 characters').max(30),
-  email: z.string().trim().toLowerCase().email('Invalid email address'),
+  email: realEmail,
   password,
 });
 
@@ -54,7 +65,7 @@ const changePassword = z.object({
 });
 
 const changeEmail = z.object({
-  newEmail: z.string().trim().toLowerCase().email('Invalid email address'),
+  newEmail: realEmail,
   currentPassword: z.string().min(1, 'currentPassword is required'),
 });
 

@@ -37,7 +37,7 @@ const bulkCreate = z.object({
 // success/failure out-of-band; this call reports that outcome back.
 const stepUpVerifyBody = z.object({
   challenge_token: z.string().trim().min(1),
-  outcome: z.enum(['success', 'failure'], { errorMap: () => ({ message: 'outcome must be "success" or "failure"' }) }),
+  outcome: z.enum(['success', 'failure', 'abandoned'], { errorMap: () => ({ message: 'outcome must be "success", "failure" or "abandoned"' }) }),
 });
 
 const RISK_LEVELS = ['low', 'medium', 'high'];

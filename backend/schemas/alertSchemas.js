@@ -12,16 +12,22 @@ const resolveParams = z.object({
 // explicitly removes that transaction from the blacklist signal even if
 // the model originally scored it as fraud, closing the feedback loop the
 // old resolve-as-boolean version couldn't.
+const REASONS = ['customer_confirmed_legitimate', 'customer_confirmed_fraud', 'card_testing', 'account_takeover', 'stolen_card', 'merchant_error', 'duplicate_alert', 'rule_too_sensitive', 'insufficient_evidence', 'other'];
+const amount = z.number().nonnegative().max(1e9);
 const resolveBody = z.object({
+  reason: z.enum(REASONS).optional(), // structured resolution reason (the UI requires it)
+  prevented_amount: amount.optional(), recovered_amount: amount.optional(), loss_amount: amount.optional(), // admin only; see routes/alerts.js
   verdict: z.enum(['confirmed_fraud', 'false_positive'], {
     errorMap: () => ({ message: 'verdict must be "confirmed_fraud" or "false_positive"' }),
   }),
   note: z.string().trim().max(1000, 'Note must be 1000 characters or fewer').optional(),
+  version: z.number().int().positive().optional(), // optimistic locking: the alert version the caller last saw
 });
 
 // PATCH /:id/assign body — assigneeId is nullable to support unassigning.
 const assignBody = z.object({
   assigneeId: z.number().int().positive().nullable(),
+  version: z.number().int().positive().optional(), // optimistic locking: the alert version the caller last saw
 });
 
 // PATCH /bulk-resolve body — same verdict/note shape as a single
@@ -35,9 +41,10 @@ const bulkResolveBody = z.object({
     errorMap: () => ({ message: 'verdict must be "confirmed_fraud" or "false_positive"' }),
   }),
   note: z.string().trim().max(1000, 'Note must be 1000 characters or fewer').optional(),
+  reason: z.enum(REASONS).optional(),
 });
 
-const ALERT_STATUSES = ['open', 'in_review', 'resolved'];
+const ALERT_STATUSES = ['open', 'in_review', 'escalated', 'pending_info', 'resolved'];
 const ALERT_RISK_LEVELS = ['medium', 'high'];
 
 // GET / query filters, layered on top of the shared pagination schema
@@ -52,6 +59,28 @@ const listQuery = z.object({
   amountMin: z.coerce.number().nonnegative().optional(),
   amountMax: z.coerce.number().nonnegative().optional(),
   assignedTo: z.coerce.number().int().positive().optional(),
+  severity: z.enum(['critical', 'high', 'medium', 'low']).optional(),
+  overdue: z.enum(['true', 'false']).optional(),
+  unassigned: z.enum(['true', 'false']).optional(),
+  sort: z.enum(['newest', 'priority']).optional(),
 });
 
-module.exports = { resolveParams, resolveBody, assignBody, bulkResolveBody, listQuery, ALERT_STATUSES, ALERT_RISK_LEVELS };
+// ---- case management
+const statusBody = z.object({
+  status: z.enum(['open', 'in_review', 'escalated', 'pending_info']),
+  version: z.number().int().positive().optional(),
+});
+const severityBody = z.object({ severity: z.enum(['critical', 'high', 'medium', 'low']), reason: z.string().trim().min(5).max(300), version: z.number().int().positive().optional() });
+const claimBody = z.object({ force: z.boolean().optional(), reason: z.string().trim().min(5).max(300).optional() }).default({});
+const releaseBody = claimBody;
+const escalateBody = z.object({ reason: z.string().trim().min(5).max(300) });
+const commentBody = z.object({ body: z.string().trim().min(1, 'Comment cannot be empty').max(2000) });
+const outcomeBody = z.object({
+  prevented_amount: amount.nullable().optional(), recovered_amount: amount.nullable().optional(), loss_amount: amount.nullable().optional(),
+  version: z.number().int().positive().optional(),
+});
+const evidenceParams = z.object({ id: z.coerce.number().int().positive(), evidenceId: z.coerce.number().int().positive() });
+const evidenceQuery = z.object({ filename: z.string().trim().min(1).max(200), description: z.string().trim().max(300).optional() });
+const metricsQuery = z.object({ days: z.coerce.number().int().min(1).max(365).default(30) });
+
+module.exports = { statusBody, severityBody, claimBody, releaseBody, escalateBody, commentBody, outcomeBody, evidenceParams, evidenceQuery, metricsQuery, RESOLUTION_REASONS: REASONS, resolveParams, resolveBody, assignBody, bulkResolveBody, listQuery, ALERT_STATUSES, ALERT_RISK_LEVELS };

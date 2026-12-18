@@ -51,6 +51,30 @@ const shadowSetBody = z.object({
   version: z.string().regex(/^v\d+$/, 'version must look like "v1", "v2", etc.'),
 });
 
+// --- Model change workflow (services/modelGovernanceService.js) ---
+const versionName = z.string().regex(/^v\d+$/, 'version must look like "v4"');
+const modelChangeRequestBody = z.object({
+  action: z.enum(['promote', 'rollback']),
+  version: versionName,
+  reason: z.string().trim().min(20, 'Explain the change (at least 20 characters) — it is kept permanently in the promotion history').max(1000),
+  checklist: z.record(z.boolean()),
+});
+const modelChangeApproveBody = z.object({
+  note: z.string().trim().min(10, 'Leave an approval note (at least 10 characters)').max(1000),
+  acknowledged_gates: z.array(z.string().max(64)).max(20).default([]),
+  version: z.coerce.number().int().positive().optional(),
+});
+const modelChangeRejectBody = z.object({
+  note: z.string().trim().min(10, 'Say why it is rejected (at least 10 characters)').max(1000),
+  version: z.coerce.number().int().positive().optional(),
+});
+const modelChangeCancelBody = z.object({ note: z.string().trim().max(500).optional() });
+const modelChangeIdParams = z.object({ id: z.coerce.number().int().positive() });
+const modelChangeListQuery = z.object({
+  status: z.enum(['pending_approval', 'approved', 'applying', 'applied', 'apply_failed', 'rejected', 'cancelled']).optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+});
+
 // --- Configurable fraud rules (feature: admin rule builder — see
 // models/fraudRuleRepository.js, fraudEngine.js's checkHardRules) ---
 
@@ -87,7 +111,52 @@ const sarReportQuery = z.object({
   format: z.enum(['pdf', 'csv']).default('pdf'),
 });
 
+
+// --- Risk policy (feature: configurable, versioned risk thresholds — see
+// models/riskPolicyRepository.js). Thresholds are in SCORE units
+// (calibrated probability x 100). Range/gap rules live in the repository
+// (validateThresholds) so the API and any future caller share them; zod here
+// only checks shape. A change note is mandatory: it is the audit trail.
+const thresholdsShape = {
+  medium_threshold: z.coerce.number().finite(),
+  high_threshold: z.coerce.number().finite(),
+  review_capacity_per_day: z.coerce.number().int().positive().max(1000000).nullable().optional(),
+};
+const riskPolicyBody = z.object({
+  ...thresholdsShape,
+  note: z.string().trim().min(10, 'Explain the change (at least 10 characters) — it is kept in the audit trail').max(500),
+});
+const riskPolicySimulateBody = z.object({
+  ...thresholdsShape,
+  days: z.coerce.number().int().min(1).max(365).default(30),
+});
+const riskPolicyWindowQuery = z.object({
+  days: z.coerce.number().int().min(1).max(365).default(30),
+});
+
+const modelPerformanceQuery = z.object({
+  days: z.coerce.number().int().min(7).max(365).default(90),
+  maturity_days: z.coerce.number().int().min(1).max(180).default(30),
+  format: z.enum(['json', 'csv']).default('json'),
+});
+
+const rescoreBody = z.object({
+  reason: z.string().trim().min(10, 'Give a reason (at least 10 characters)').max(500),
+  apply: z.boolean().default(false),
+});
+const retentionRunBody = z.object({
+  dry_run: z.boolean().default(true),
+  reason: z.string().trim().min(10).max(500).optional(),
+});
+const legalHoldBody = z.object({ reason: z.string().trim().min(10).max(500) });
+const holdParams = z.object({ id: z.coerce.number().int().positive(), holdId: z.coerce.number().int().positive() });
+
+const outboxIdParams = z.object({ id: z.coerce.number().int().positive() });
+
 module.exports = {
+  outboxIdParams,
+  rescoreBody, retentionRunBody, legalHoldBody, holdParams,
   updateRoleParams, idParam, updateRoleBody, simulationStart, auditLogQuery, auditLogExportQuery,
-  shadowSetBody, fraudRuleCreateBody, fraudRuleUpdateBody, sarReportQuery,
+  shadowSetBody, modelChangeRequestBody, modelChangeApproveBody, modelChangeRejectBody, modelChangeCancelBody, modelChangeIdParams, modelChangeListQuery, fraudRuleCreateBody, fraudRuleUpdateBody, sarReportQuery,
+  riskPolicyBody, riskPolicySimulateBody, riskPolicyWindowQuery, modelPerformanceQuery,
 };

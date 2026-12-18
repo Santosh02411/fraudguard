@@ -14,6 +14,10 @@ const EVENTS = [
   'transaction.step_up_required',
   'transaction.step_up_verified',
   'transaction.step_up_failed',
+  'transaction.step_up_abandoned',
+  'transaction.step_up_expired',
+  // risk-based verification policy (enforce mode) refused the transaction outright
+  'transaction.declined',
   '*',
 ];
 

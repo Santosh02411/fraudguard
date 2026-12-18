@@ -16,6 +16,7 @@ const transitionBody = z.object({
     errorMap: () => ({ message: 'status must be one of: evidence_submitted, won, lost' }),
   }),
   note: z.string().trim().max(2000).optional(),
+  version: z.number().int().positive().optional(), // optimistic locking: the dispute version the caller last saw
 });
 
 const idParam = z.object({ id: z.coerce.number().int().positive() });
