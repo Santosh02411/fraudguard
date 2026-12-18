@@ -547,26 +547,32 @@ router.post('/mfa/disable', authMiddleware, validate({ body: authSchemas.mfaDisa
 // unbounded amount of data in one request even for a very active
 // account — a second export after that point is a legitimate use case
 // this doesn't try to prevent, just bound per-request.
-const EXPORT_ROW_CAP = 10000;
+const { probeLimit, applyCap } = require('../services/exportLimits');
 router.get('/me/export', authMiddleware, asyncHandler(async (req, res) => {
   const userId = req.user.id;
 
   const [transactions, alerts, auditLogs, apiKeys, webhooks] = await Promise.all([
-    transactionRepository.forUser(userId, { page: 1, limit: EXPORT_ROW_CAP }),
-    alertRepository.forUser(userId, { page: 1, limit: EXPORT_ROW_CAP }),
-    auditLogRepository.list({ userId, page: 1, limit: EXPORT_ROW_CAP }),
+    transactionRepository.forUser(userId, { page: 1, limit: probeLimit() }),
+    alertRepository.forUser(userId, { page: 1, limit: probeLimit() }),
+    auditLogRepository.list({ userId, page: 1, limit: probeLimit() }),
     apiKeyRepository.forUser(userId),
     webhookRepository.forUser(userId),
   ]);
 
-  audit({ req, userId, username: req.user.username, action: 'auth.data_exported', outcome: 'success' });
+  const tx = applyCap(transactions.rows);
+  const al = applyCap(alerts.rows);
+  const au = applyCap(auditLogs.rows);
+  const truncated = { transactions: tx.truncated, alerts: al.truncated, audit_log_entries: au.truncated };
+  audit({ req, userId, username: req.user.username, action: 'auth.data_exported', outcome: 'success', details: { truncated } });
 
   res.json({
     exported_at: new Date().toISOString(),
+    // true for a section means more rows exist than were included; export again with a narrower scope or contact support
+    truncated,
     profile: req.user,
-    transactions: transactions.rows,
-    alerts: alerts.rows,
-    audit_log_entries: auditLogs.rows,
+    transactions: tx.rows,
+    alerts: al.rows,
+    audit_log_entries: au.rows,
     api_keys: apiKeys.map(({ key_hash: _hash, ...rest }) => rest),
     webhooks: webhooks.map(({ secret: _secret, ...rest }) => rest),
   });

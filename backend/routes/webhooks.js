@@ -8,6 +8,15 @@
  */
 
 const express = require('express');
+const { assertSafeTarget, UnsafeUrlError } = require('../services/urlSafety');
+
+async function assertSafe(url) {
+  try { await assertSafeTarget(url); } catch (e) {
+    if (e instanceof UnsafeUrlError) { const err = AppError.badRequest(e.message); err.details = { code: 'UNSAFE_WEBHOOK_URL' }; throw err; }
+    throw e;
+  }
+}
+
 const router = express.Router();
 const crypto = require('crypto');
 const webhookRepository = require('../models/webhookRepository');
@@ -24,6 +33,7 @@ function generateSecret() {
 // POST /api/webhooks - register a new webhook for the caller's own account
 router.post('/', authMiddleware, validate({ body: webhookSchemas.create }), asyncHandler(async (req, res) => {
   const { url, events } = req.body;
+  await assertSafe(url);
   const secret = generateSecret();
 
   const { lastInsertRowid: id } = await webhookRepository.create({ userId: req.user.id, url, secret, events });
@@ -56,6 +66,7 @@ router.patch('/:id', authMiddleware, validate({ params: webhookSchemas.idParam, 
   if (!webhook) throw AppError.notFound('Webhook not found');
   if (req.user.role !== 'admin' && webhook.user_id !== req.user.id) throw AppError.forbidden('Not authorized');
 
+  if (req.body.url) await assertSafe(req.body.url);
   await webhookRepository.update(req.params.id, req.body);
   audit({ req, userId: req.user.id, username: req.user.username, action: 'webhook.updated', targetType: 'webhook', targetId: webhook.id, outcome: 'success', details: req.body });
 

@@ -20,6 +20,7 @@ const { validate } = require('../middleware/validate');
 const disputeSchemas = require('../schemas/disputeSchemas');
 const { audit } = require('../middleware/auditLog');
 const csvService = require('../services/csvService');
+const { LIST_ROW_CAP, probeLimit, applyCap, setExportHeaders } = require('../services/exportLimits');
 
 // POST /api/disputes - open a new dispute on a transaction.
 router.post('/', authMiddleware, validate({ body: disputeSchemas.openBody }), asyncHandler(async (req, res) => {
@@ -52,34 +53,27 @@ router.post('/', authMiddleware, validate({ body: disputeSchemas.openBody }), as
 // filtered by ?status=); everyone else sees only disputes on their own
 // transactions — same ownership-scoping pattern as GET /api/transactions.
 router.get('/', authMiddleware, validate({ query: disputeSchemas.listQuery }), asyncHandler(async (req, res) => {
-  const all = await disputeRepository.list({ status: req.query.status });
-  if (req.user.role === 'admin') return res.json({ disputes: all });
-
-  // list() joins to the OWNING user's username for display, not their
-  // id, so a regular user's own-case filter needs one lookup per row
-  // rather than a filter over a field that isn't in that result set.
-  const own = [];
-  for (const d of all) {
-    const txn = await transactionRepository.findById(d.transaction_id);
-    if (txn && txn.user_id === req.user.id) own.push(d);
-  }
-  res.json({ disputes: own });
+  const rows = await disputeRepository.list({
+    status: req.query.status,
+    userId: req.user.role === 'admin' ? undefined : req.user.id,
+    limit: LIST_ROW_CAP + 1,
+  });
+  const capped = applyCap(rows, LIST_ROW_CAP);
+  res.json({ disputes: capped.rows, truncated: capped.truncated });
 }));
+
 
 // GET /api/disputes/export - CSV export (feature: CSV export), same
 // ?status= filter and ownership scoping as the list endpoint above.
 // Registered before /:id so "export" isn't swallowed as an id.
 router.get('/export', authMiddleware, validate({ query: disputeSchemas.listQuery }), asyncHandler(async (req, res) => {
-  const all = await disputeRepository.list({ status: req.query.status });
-
-  let disputes = all;
-  if (req.user.role !== 'admin') {
-    disputes = [];
-    for (const d of all) {
-      const txn = await transactionRepository.findById(d.transaction_id);
-      if (txn && txn.user_id === req.user.id) disputes.push(d);
-    }
-  }
+  const probe = await disputeRepository.list({
+    status: req.query.status,
+    userId: req.user.role === 'admin' ? undefined : req.user.id,
+    limit: probeLimit(),
+  });
+  const capped = applyCap(probe);
+  const disputes = capped.rows;
 
   const csv = csvService.toCsv(disputes, [
     { key: 'id', header: 'ID' },
@@ -96,7 +90,8 @@ router.get('/export', authMiddleware, validate({ query: disputeSchemas.listQuery
     { key: 'resolved_at', header: 'Resolved' },
   ]);
 
-  audit({ req, userId: req.user.id, username: req.user.username, action: 'disputes.export', outcome: 'success', details: { rowCount: disputes.length, status: req.query.status } });
+  audit({ req, userId: req.user.id, username: req.user.username, action: 'disputes.export', outcome: 'success', details: { rowCount: disputes.length, truncated: capped.truncated, status: req.query.status } });
+  setExportHeaders(res, capped);
 
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="disputes-${new Date().toISOString().slice(0, 10)}.csv"`);
@@ -123,18 +118,29 @@ router.get('/:id', authMiddleware, validate({ params: disputeSchemas.idParam }),
 // module header). Body: { status: 'evidence_submitted'|'won'|'lost', note? }.
 router.patch('/:id', authMiddleware, adminMiddleware, validate({ params: disputeSchemas.idParam, body: disputeSchemas.transitionBody }), asyncHandler(async (req, res) => {
   try {
-    const dispute = await disputeRepository.transition(req.params.id, req.body, req.user.id);
+    const beforeDispute = await disputeRepository.findById(req.params.id);
+    const ifMatch = /^"?(\d+)"?$/.exec(req.headers['if-match'] || '');
+    const dispute = await disputeRepository.transition(
+      req.params.id,
+      { ...req.body, expectedVersion: req.body.version ?? (ifMatch ? Number(ifMatch[1]) : undefined) },
+      req.user.id
+    );
     if (!dispute) throw AppError.notFound('Dispute not found');
 
     audit({
       req, userId: req.user.id, username: req.user.username,
       action: 'disputes.transition', targetType: 'dispute', targetId: dispute.id, outcome: 'success',
-      details: { new_status: req.body.status, note: req.body.note },
+      details: { transaction_id: dispute.transaction_id, before: { status: beforeDispute?.status ?? null, version: beforeDispute?.version ?? null }, after: { status: dispute.status, version: dispute.version }, new_status: req.body.status, hasNote: Boolean(req.body.note) },
     });
 
     res.json({ message: 'Dispute updated', dispute });
   } catch (err) {
     if (err.code === 'INVALID_TRANSITION') throw AppError.badRequest(err.message);
+    if (err.code === 'VERSION_CONFLICT') {
+      const conflict = AppError.conflict(err.message);
+      conflict.details = { code: 'VERSION_CONFLICT', current: err.current };
+      throw conflict;
+    }
     throw err;
   }
 }));

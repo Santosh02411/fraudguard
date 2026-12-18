@@ -2,7 +2,6 @@ const express = require('express');
 const router = express.Router();
 const crypto = require('crypto');
 const transactionRepository = require('../models/transactionRepository');
-const alertRepository = require('../models/alertRepository');
 const { flexibleAuth, requireScope } = require('../middleware/apiKeyAuth');
 const { idempotency } = require('../middleware/idempotency');
 const { AppError, asyncHandler } = require('../middleware/errorHandler');
@@ -11,13 +10,24 @@ const { transactionLimiter } = require('../middleware/rateLimiters');
 const transactionSchemas = require('../schemas/transactionSchemas');
 const { pagination, paginationMeta } = require('../schemas/paginationSchema');
 const { analyzeTransactionHybrid } = require('../models/fraudEngine');
+const riskPolicyRepository = require('../models/riskPolicyRepository');
 const { networkRiskForTransaction } = require('../models/networkRepository');
 const fraudRuleRepository = require('../models/fraudRuleRepository');
-const { emitTransactionCreated, emitAlertCreated } = require('../realtime/socketServer');
+const { publish: publishEvents } = require('../realtime/socketServer');
+const { persistScoredTransaction } = require('../services/transactionPipeline');
+const { buildDecisionSpec, publicAnalysis } = require('../services/decisionSnapshot');
+const shadowScoreRepository = require('../models/shadowScoreRepository');
+const config = require('../config/env');
+const geoVelocity = require('../models/geoVelocity');
+const logger = require('../config/logger');
 const { audit } = require('../middleware/auditLog');
-const webhookService = require('../services/webhookService');
+const outboxDispatcher = require('../services/outboxDispatcher');
 const webhookRepository = require('../models/webhookRepository');
 const stepUpRepository = require('../models/stepUpRepository');
+const verificationService = require('../services/verificationService');
+const inferenceLog = require('../services/inferenceLog');
+const verificationPolicyRepository = require('../models/verificationPolicyRepository');
+const { evaluate: evaluateVerification } = require('../models/verificationPolicy');
 const csvService = require('../services/csvService');
 const metrics = require('../middleware/metrics');
 
@@ -56,13 +66,16 @@ router.get('/', flexibleAuth, requireScope('transactions:read'), validate({ quer
 // (idempotency, per-row error isolation, response shape) differ
 // between the two call sites.
 async function scoreAndCreateTransaction(req, txnData) {
+  // ---- Phase 1: score. Slow (ML call) and side-effect free, so it runs
+  // OUTSIDE any database transaction.
   // Recent history + dynamic blacklist so the fraud engine can derive
   // velocity, spending deviation, geo-distance, repeat-retailer, and
   // device/IP novelty features (see ml_service/README.md).
-  const [recentTxns, blacklist, ruleConfig] = await Promise.all([
+  const [recentTxns, blacklist, ruleSet, policy] = await Promise.all([
     transactionRepository.recentForUser(req.user.id),
     transactionRepository.fraudDeviceAndIpBlacklist(),
-    fraudRuleRepository.getActiveRuleConfig(),
+    fraudRuleRepository.getActiveRuleSet(), // rules + the version/hash recorded with the decision
+    riskPolicyRepository.getActive(), // admin-configurable thresholds, versioned
   ]);
 
   const enrichedTxnData = {
@@ -78,92 +91,36 @@ async function scoreAndCreateTransaction(req, txnData) {
   // is combined with the hard-rule/ML/rule-engine layers.
   const networkRisk = await networkRiskForTransaction(enrichedTxnData, req.user.id);
 
-  const analysis = await analyzeTransactionHybrid(enrichedTxnData, recentTxns, blacklist, undefined, networkRisk, ruleConfig);
+  const rawAnalysis = await analyzeTransactionHybrid(enrichedTxnData, recentTxns, blacklist, undefined, networkRisk, ruleSet.config, policy);
 
-  // Step-up auth hook (feature: step-up authentication): a medium-risk
-  // transaction gets HELD for an extra verification step instead of
-  // completing immediately — but only for accounts that have actually
-  // integrated the callback (a webhook subscribed to
-  // 'transaction.step_up_required' or '*'). An account with no such
-  // webhook couldn't ever resolve the hold, so for them this behaves
-  // exactly as before: alert, but complete immediately. This is also
-  // what keeps this a backward-compatible addition rather than a
-  // breaking change to every existing integration's medium-risk flow.
-  let stepUpSubscribers = [];
-  if (analysis.risk_level === 'medium') {
-    stepUpSubscribers = await webhookRepository.forUserAndEvent(req.user.id, 'transaction.step_up_required');
+  // Geo-velocity (models/geoVelocity.js): city-level, uncertainty-adjusted, and capped at MEDIUM on its own.
+  const prevLocated = geoVelocity.pickPrevious(recentTxns);
+  const geo = geoVelocity.evaluate(prevLocated && { location: prevLocated.location, at: prevLocated.created_at }, { location: enrichedTxnData.location, at: Date.now() });
+  const analysis = geoVelocity.applyToAnalysis(rawAnalysis, geo, config.geoVelocity.mode, policy);
+
+  // Risk-based verification (models/verificationPolicy.js). With the policy in `off` mode (default) this is exactly the
+  // legacy step-up hook: a medium-risk transaction is HELD only for accounts that integrated the callback (a webhook
+  // subscribed to 'transaction.step_up_required' or '*'), because nobody else could ever resolve the hold. `advisory`
+  // records what the policy would do without changing that; `enforce` applies the policy's approve/challenge/decline.
+  const verificationPolicy = await verificationPolicyRepository.getActive();
+  let hasChannel = false;
+  if (analysis.risk_level !== 'low') {
+    hasChannel = (await webhookRepository.forUserAndEvent(req.user.id, 'transaction.step_up_required')).length > 0;
   }
-  const requiresStepUp = analysis.risk_level === 'medium' && stepUpSubscribers.length > 0;
+  const verification = evaluateVerification({ policy: verificationPolicy, level: analysis.risk_level, amount: enrichedTxnData.amount, hasChannel });
+  const requiresStepUp = verification.effective === 'challenge';
+  const declined = verification.effective === 'decline';
 
-  const { lastInsertRowid: txnId } = await transactionRepository.insert({
-    user_id: req.user.id,
-    ...enrichedTxnData,
-    is_fraud: analysis.is_fraud,
-    fraud_score: analysis.fraud_score,
-    risk_level: analysis.risk_level,
-    fraud_reasons: analysis.fraud_reasons,
-    scoring_method: analysis.scoring_method,
-    model_version: analysis.model_version,
-    hard_flag_triggered: analysis.hard_flag_triggered,
-    shap_explanation: analysis.shap_explanation,
-    status: requiresStepUp ? 'pending_step_up' : 'completed',
-  });
+  const flagged = analysis.risk_level === 'high' || analysis.risk_level === 'medium';
+  const alertSpec = flagged
+    ? {
+        risk_level: analysis.risk_level,
+        username: req.user.username,
+        message: `${analysis.risk_level === 'high' ? 'High risk' : 'Medium risk'} transaction detected at ${enrichedTxnData.merchant}. Amount: $${enrichedTxnData.amount.toFixed(2)}`,
+      }
+    : null;
 
-  let newAlert = null;
-  if (analysis.risk_level === 'high' || analysis.risk_level === 'medium') {
-    const riskLabel = analysis.risk_level === 'high' ? 'High risk' : 'Medium risk';
-    const message = `${riskLabel} transaction detected at ${enrichedTxnData.merchant}. Amount: $${enrichedTxnData.amount.toFixed(2)}`;
-    const { lastInsertRowid: alertId } = await alertRepository.insert({
-      transaction_id: txnId,
-      user_id: req.user.id,
-      message,
-      risk_level: analysis.risk_level,
-    });
-    // Built from data already on hand rather than re-querying — matches
-    // the shape alertRepository.forUser()/allWithUsername() return.
-    newAlert = {
-      id: alertId,
-      transaction_id: txnId,
-      user_id: req.user.id,
-      message,
-      risk_level: analysis.risk_level,
-      resolved: 0,
-      created_at: new Date().toISOString(),
-      merchant: enrichedTxnData.merchant,
-      amount: enrichedTxnData.amount,
-      username: req.user.username,
-    };
-  }
-
-  let stepUpChallenge = null;
-  if (requiresStepUp) {
-    stepUpChallenge = await stepUpRepository.createChallenge({ transactionId: txnId });
-  }
-
-  const newTxn = await transactionRepository.findById(txnId);
-
-  metrics.transactionsScoredTotal.inc({ risk_level: analysis.risk_level, scoring_method: analysis.scoring_method });
-  if (newAlert) metrics.alertsCreatedTotal.inc({ risk_level: analysis.risk_level });
-
-  emitTransactionCreated(newTxn);
-  if (newAlert) emitAlertCreated(newAlert);
-
-  // Outbound webhooks (feature: webhook notifications) — fires on the
-  // same medium/high-risk condition that creates an alert above, not a
-  // separate threshold, so "you got an alert" and "your webhook fired"
-  // always agree. Never awaited: a slow or broken receiving endpoint
-  // must not add latency to this response — see services/webhookService.js.
-  if (requiresStepUp) {
-    webhookService.dispatch(req.user.id, 'transaction.step_up_required', {
-      transaction: newTxn,
-      analysis,
-      challenge: { token: stepUpChallenge.challenge_token, method: stepUpChallenge.method, expires_at: stepUpChallenge.expires_at },
-    });
-  } else if (newAlert) {
-    webhookService.dispatch(req.user.id, 'transaction.flagged', { transaction: newTxn, analysis });
-  }
-
-  return {
+  const buildBody = ({ newTxn, stepUpChallenge }) => ({
     transaction: newTxn,
     // Step-up contract (feature: step-up authentication): when present,
     // the calling merchant is expected to run their own OTP/3DS flow
@@ -173,12 +130,19 @@ async function scoreAndCreateTransaction(req, txnData) {
     // completed or fraudulent — until that call resolves it.
     step_up: stepUpChallenge && {
       required: true,
-      transaction_id: txnId,
+      transaction_id: newTxn.id,
       challenge_token: stepUpChallenge.challenge_token,
       method: stepUpChallenge.method,
       expires_at: stepUpChallenge.expires_at,
-      verify_url: `/api/transactions/${txnId}/step-up/verify`,
+      verify_url: `/api/transactions/${newTxn.id}/step-up/verify`,
     },
+    // Authorization stays with the integrator: this is a recommendation + a record, never a payment action.
+    verification: {
+      mode: verification.mode, recommended_action: verification.recommended, applied_action: verification.effective,
+      enforced: verification.enforced, reason: verification.reason, policy_version: verificationPolicy.version,
+      authorization: { performed: false, note: 'FraudGuard does not authorize or move payments; your payment system acts on this decision.' },
+    },
+    geo_velocity: { mode: config.geoVelocity.mode, ...geo },
     analysis: {
       is_fraud: analysis.is_fraud,
       fraud_score: analysis.fraud_score,
@@ -189,7 +153,9 @@ async function scoreAndCreateTransaction(req, txnData) {
       model_version: analysis.model_version || null,
       hard_flag_triggered: analysis.hard_flag_triggered || null,
       shap_explanation: analysis.shap_explanation || [],
-      message: requiresStepUp
+      message: declined
+        ? '⛔ Declined by the risk-based verification policy.'
+        : requiresStepUp
         ? '🔐 Additional verification required before this transaction can complete.'
         : analysis.is_fraud
         ? '🚨 Fraud detected! This transaction has been flagged.'
@@ -197,7 +163,75 @@ async function scoreAndCreateTransaction(req, txnData) {
         ? '⚠️ Suspicious transaction. Please review carefully.'
         : '✅ Transaction looks safe.',
     },
-  };
+  });
+
+  // ---- Phase 2: persist, atomically (services/transactionPipeline.js).
+  // Transaction + decision + alert + step-up challenge + real-time events +
+  // idempotency record commit together or not at all.
+  const persisted = await persistScoredTransaction({
+    txn: {
+      user_id: req.user.id,
+      ...enrichedTxnData,
+      is_fraud: analysis.is_fraud,
+      fraud_score: analysis.fraud_score,
+      risk_level: analysis.risk_level,
+      fraud_reasons: analysis.fraud_reasons,
+      scoring_method: analysis.scoring_method,
+      model_version: analysis.model_version,
+      hard_flag_triggered: analysis.hard_flag_triggered,
+      shap_explanation: analysis.shap_explanation,
+      model_probability: analysis.model_probability,
+      policy_version: analysis.policy_version,
+      ml_latency_ms: analysis.ml_latency_ms,
+      status: requiresStepUp ? 'pending_step_up' : declined ? 'blocked' : 'completed',
+      verification_action: verification.recommended,
+      verification_mode: verification.mode,
+      verification_policy_version: verificationPolicy.version,
+      verification_enforced: verification.enforced,
+      verification_note: verification.reason,
+      geo_velocity_status: config.geoVelocity.mode === 'off' ? null : geo.status,
+      geo_distance_km: geo.effective_distance_km,
+      geo_required_kmh: geo.required_kmh,
+    },
+    decision: buildDecisionSpec({ analysis, ruleSet, historyCount: recentTxns.length }),
+    alert: alertSpec,
+    requiresStepUp,
+    challengeOptions: { ttlMs: verificationPolicy.ttl_seconds * 1000, policyVersion: verificationPolicy.version, riskLevel: analysis.risk_level, amount: enrichedTxnData.amount },
+    idempotencyRowId: req.idempotencyRowId,
+    buildEvents: ({ newTxn, newAlert, alertCreated }) => [
+      { type: 'transaction:new', userId: req.user.id, riskLevel: newTxn.risk_level, payload: { transaction: newTxn, source: 'live' } },
+      ...(alertCreated ? [{ type: 'alert:new', userId: req.user.id, riskLevel: newAlert.risk_level, payload: { alert: newAlert, source: 'live' } }] : []),
+    ],
+    buildOutbox: ({ newTxn, newAlert, stepUpChallenge }) => {
+      if (requiresStepUp) {
+        return [{ userId: req.user.id, event: 'transaction.step_up_required', data: {
+          transaction: newTxn, analysis: publicAnalysis(analysis),
+          challenge: { token: stepUpChallenge.challenge_token, method: stepUpChallenge.method, expires_at: stepUpChallenge.expires_at } } }];
+      }
+      if (declined) return [{ userId: req.user.id, event: 'transaction.declined', data: { transaction: newTxn, analysis: publicAnalysis(analysis), policy_version: verificationPolicy.version } }];
+      if (newAlert) return [{ userId: req.user.id, event: 'transaction.flagged', data: { transaction: newTxn, analysis: publicAnalysis(analysis) } }];
+      return [];
+    },
+    buildResponse: (parts) => ({ status: 201, body: buildBody(parts) }),
+  });
+  if (req.idempotencyRowId) req.idempotencyCompletedInTx = true;
+
+  const { newTxn, newAlert } = persisted;
+
+  // ---- Phase 3: after commit — best-effort side effects. None of these can
+  // un-commit the transaction, and the events are already durable in the log.
+  inferenceLog.record({ transactionId: newTxn.id, analysis, txn: enrichedTxnData });
+  shadowScoreRepository.record(newTxn.id, analysis).catch((err) => logger.warn('Could not record shadow score', { error: err.message }));
+  metrics.transactionsScoredTotal.inc({ risk_level: analysis.risk_level, scoring_method: analysis.scoring_method });
+  if (persisted.alertCreated) metrics.alertsCreatedTotal.inc({ risk_level: analysis.risk_level });
+
+  publishEvents(persisted.events);
+
+  // Outbound webhooks were enqueued inside the transaction above (durable outbox). Kick the dispatcher for low latency;
+  // if this process dies first, the worker delivers them on its next tick.
+  if (requiresStepUp || declined || newAlert) outboxDispatcher.kick();
+
+  return persisted.response.body;
 }
 
 // POST /api/transactions - create new transaction
@@ -305,12 +339,14 @@ router.get('/stats', flexibleAuth, requireScope('transactions:read'), asyncHandl
 // list endpoint, capped at EXPORT_ROW_CAP rows so one request can't
 // pull the whole table into memory. Registered before /:id, or "export"
 // itself would be swallowed as an :id path param.
-const EXPORT_ROW_CAP = 10000;
+const { probeLimit, applyCap, setExportHeaders } = require('../services/exportLimits');
 router.get('/export', flexibleAuth, requireScope('transactions:read'), validate({ query: transactionSchemas.listQuery }), asyncHandler(async (req, res) => {
   const filters = req.query;
-  const { rows: transactions } = req.user.role === 'admin'
-    ? await transactionRepository.allWithUsername({ page: 1, limit: EXPORT_ROW_CAP, ...filters })
-    : await transactionRepository.forUser(req.user.id, { page: 1, limit: EXPORT_ROW_CAP, ...filters });
+  const probe = req.user.role === 'admin'
+    ? await transactionRepository.allWithUsername({ page: 1, limit: probeLimit(), ...filters })
+    : await transactionRepository.forUser(req.user.id, { page: 1, limit: probeLimit(), ...filters });
+  const capped = applyCap(probe.rows);
+  const transactions = capped.rows;
 
   const csv = csvService.toCsv(transactions, [
     { key: 'id', header: 'ID' },
@@ -326,8 +362,9 @@ router.get('/export', flexibleAuth, requireScope('transactions:read'), validate(
     { key: 'scoring_method', header: 'Scoring Method' },
   ]);
 
-  audit({ req, userId: req.user.id, username: req.user.username, action: 'transactions.export', outcome: 'success', details: { rowCount: transactions.length, filters } });
+  audit({ req, userId: req.user.id, username: req.user.username, action: 'transactions.export', outcome: 'success', details: { rowCount: transactions.length, truncated: capped.truncated, filters } });
 
+  setExportHeaders(res, capped);
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="transactions-${new Date().toISOString().slice(0, 10)}.csv"`);
   res.send(csv);
@@ -377,38 +414,38 @@ router.post('/:id/step-up/verify', flexibleAuth, requireScope('transactions:writ
   if (!challenge || challenge.transaction_id !== txn.id) {
     throw AppError.notFound('No matching step-up challenge for this transaction/token');
   }
-  challenge = await stepUpRepository.expireIfDue(challenge);
+  challenge = await verificationService.expireIfDue(challenge);
   if (challenge.status !== 'pending') {
-    throw AppError.conflict(`This challenge is already "${challenge.status}" and cannot be verified again`);
+    // Replay / late callback: counted, logged, and never applied.
+    await verificationService.recordReplay(challenge, { actor: req.user.username, outcome: req.body.outcome });
+    audit({ req, userId: req.user.id, username: req.user.username, action: 'transactions.step_up_rejected', targetType: 'transaction', targetId: txn.id, outcome: 'failure',
+      details: { challenge_id: challenge.id, challenge_status: challenge.status, attempted_outcome: req.body.outcome } });
+    const e = AppError.conflict(`This challenge is already "${challenge.status}" and cannot be verified again`);
+    e.details = { code: challenge.status === 'expired' ? 'CHALLENGE_EXPIRED' : 'CHALLENGE_REPLAY', challenge_status: challenge.status };
+    throw e;
   }
 
-  const newTxn = req.body.outcome === 'success'
-    ? await (async () => {
-        await stepUpRepository.markVerified(challenge.id);
-        await transactionRepository.updateStatus(txn.id, 'completed');
-        return transactionRepository.findById(txn.id);
-      })()
-    : await (async () => {
-        await stepUpRepository.markFailed(challenge.id);
-        await transactionRepository.updateStatus(txn.id, 'blocked');
-        return transactionRepository.findById(txn.id);
-      })();
+  // Compare-and-set inside one database transaction (verificationService.resolve): of several simultaneous
+  // callers (or the expiry sweep) only the one that moves the challenge out of 'pending' may also move the
+  // transaction; the others get a 409 and change nothing.
+  const resolved = await verificationService.resolve(challenge, req.body.outcome, { actor: req.user.username, reason: req.body.outcome === 'success' ? null : `reported ${req.body.outcome} by integrator` });
+  if (!resolved) {
+    await verificationService.recordReplay(await stepUpRepository.findById(challenge.id), { actor: req.user.username, outcome: req.body.outcome });
+    const e = AppError.conflict('This challenge was already resolved by another request');
+    e.details = { code: 'CHALLENGE_REPLAY' };
+    throw e;
+  }
+  const newTxn = resolved.updated;
 
-  emitTransactionCreated(newTxn); // pushes the status change to any open live-feed view
-
-  webhookService.dispatch(
-    req.user.id,
-    req.body.outcome === 'success' ? 'transaction.step_up_verified' : 'transaction.step_up_failed',
-    { transaction: newTxn }
-  );
+  outboxDispatcher.kick(); // the event was enqueued with the status change (verificationService.resolve)
 
   audit({
     req, userId: req.user.id, username: req.user.username,
     action: 'transactions.step_up_verify', targetType: 'transaction', targetId: txn.id, outcome: 'success',
-    details: { challenge_id: challenge.id, verify_outcome: req.body.outcome },
+    details: { challenge_id: challenge.id, verify_outcome: req.body.outcome, challenge_status: resolved.status },
   });
 
-  res.json({ transaction: newTxn, step_up_outcome: req.body.outcome });
+  res.json({ transaction: newTxn, step_up_outcome: req.body.outcome, challenge_status: resolved.status });
 }));
 
 // GET /api/transactions/:id/step-up - poll the current challenge status
@@ -421,11 +458,12 @@ router.get('/:id/step-up', flexibleAuth, requireScope('transactions:read'), vali
 
   let challenge = await stepUpRepository.findByTransactionId(txn.id);
   if (!challenge) throw AppError.notFound('This transaction has no step-up challenge');
-  challenge = await stepUpRepository.expireIfDue(challenge);
+  challenge = await verificationService.expireIfDue(challenge);
+  const fresh = await transactionRepository.findById(txn.id);
 
   res.json({
     transaction_id: txn.id,
-    transaction_status: txn.status,
+    transaction_status: fresh.status,
     challenge: {
       status: challenge.status,
       method: challenge.method,
