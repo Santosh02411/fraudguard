@@ -33,10 +33,31 @@ const userRepository = require('../models/userRepository');
 const transactionRepository = require('../models/transactionRepository');
 const alertRepository = require('../models/alertRepository');
 const { analyzeTransactionHybrid } = require('../models/fraudEngine');
+const riskPolicyRepository = require('../models/riskPolicyRepository');
+const fraudRuleRepository = require('../models/fraudRuleRepository');
+const decisionRepository = require('../models/decisionRepository');
+const { buildDecisionSpec } = require('../services/decisionSnapshot');
 const { buildProfile, generateTimeline } = require('./generateDemoTimeline');
 const { FIRST_NAMES, LAST_NAMES, pick } = require('./demoVocabulary');
 
-const DEMO_EMAIL_DOMAIN = 'demo.fraudguard.io'; // tags seeded users for --reset
+const { DEMO_EMAIL_DOMAIN, DEFAULT_DEMO_PASSWORD } = require('../config/demo'); // tags seeded users for --reset
+const config = require('../config/env');
+
+/**
+ * Last line of defence (config/env.js already refuses to boot with
+ * SEED_ON_BOOT in staging/production): the seeder itself also refuses to run
+ * against a staging/production environment unless explicitly allowed, so the
+ * CLI (`npm run seed`) can't be pointed at a real database by accident either.
+ */
+function assertSeedingAllowed() {
+  if ((config.isProd || config.isStaging) && !config.allowDemoSeedInProduction) {
+    throw new Error(`Refusing to seed demo data in ${config.env}: set ALLOW_DEMO_SEED_IN_PRODUCTION=true (and DEMO_USER_PASSWORD) only for a throwaway demo deployment`);
+  }
+}
+
+function demoPassword() {
+  return config.isProd || config.isStaging ? config.demoUserPassword : DEFAULT_DEMO_PASSWORD;
+}
 
 function parseArgs() {
   const args = {};
@@ -71,14 +92,19 @@ async function resetDemoData() {
   }
   const placeholders = ids.map(() => '?').join(',');
   await db.run(`DELETE FROM alerts WHERE user_id IN (${placeholders})`, ids);
+  // decision_records is append-only: demo rows are removed only through the retention gate.
+  const txnIds = (await db.all(`SELECT id FROM transactions WHERE user_id IN (${placeholders})`, ids)).map((r) => Number(r.id));
+  for (let i = 0; i < txnIds.length; i += 500) await decisionRepository.purgeForTransactions(txnIds.slice(i, i + 500));
   await db.run(`DELETE FROM transactions WHERE user_id IN (${placeholders})`, ids);
   await db.run(`DELETE FROM users WHERE id IN (${placeholders})`, ids);
   console.log(`  Removed ${ids.length} demo users and their transactions/alerts.`);
 }
 
 async function seedUser(username, days, txnsPerWeek, endTime) {
+  const policy = await riskPolicyRepository.getActive();
+  const ruleSet = await fraudRuleRepository.getActiveRuleSet();
   const email = `${username}@${DEMO_EMAIL_DOMAIN}`;
-  const passwordHash = bcrypt.hashSync('demo1234', 10);
+  const passwordHash = bcrypt.hashSync(demoPassword(), 10);
   const user = await userRepository.create({ username, email, passwordHash, role: 'user' });
   const userId = user.id;
 
@@ -115,13 +141,19 @@ async function seedUser(username, days, txnsPerWeek, endTime) {
       ip_address: spec.ip_address,
     };
 
-    const analysis = await analyzeTransactionHybrid(txnData, recentTxns, blacklist, spec.timestamp);
+    const analysis = await analyzeTransactionHybrid(txnData, recentTxns, blacklist, spec.timestamp, undefined, ruleSet.config, policy);
 
+    // Demo rows are synthetic: flagged so evaluation/monitoring ignore them,
+    // and written atomically (transaction + alert together).
+    await db.transaction(async () => {
     const { lastInsertRowid: txnId } = await transactionRepository.insert({
+      is_synthetic: 1,
       user_id: userId,
       ...txnData,
       is_fraud: analysis.is_fraud,
       fraud_score: analysis.fraud_score,
+      model_probability: analysis.model_probability,
+      policy_version: analysis.policy_version,
       risk_level: analysis.risk_level,
       fraud_reasons: analysis.fraud_reasons,
       scoring_method: analysis.scoring_method,
@@ -131,6 +163,7 @@ async function seedUser(username, days, txnsPerWeek, endTime) {
       status: 'completed',
       created_at: isoTime,
     });
+    await decisionRepository.append(txnId, buildDecisionSpec({ analysis, ruleSet, historyCount: recentTxns.length, origin: 'seed' }), { createdAt: isoTime });
 
     if (analysis.risk_level === 'high' || analysis.risk_level === 'medium') {
       const riskLabel = analysis.risk_level === 'high' ? 'High risk' : 'Medium risk';
@@ -139,9 +172,12 @@ async function seedUser(username, days, txnsPerWeek, endTime) {
         user_id: userId,
         message: `${riskLabel} transaction detected at ${spec.merchant}. Amount: $${spec.amount.toFixed(2)}`,
         risk_level: analysis.risk_level,
+        amount: spec.amount,
+        due_from: new Date(), // demo history is backdated; start the SLA clock now so the demo queue isn't instantly overdue
         created_at: isoTime,
       });
     }
+    });
 
     counts.total++;
     if (analysis.is_fraud) counts.fraud++;
@@ -153,6 +189,7 @@ async function seedUser(username, days, txnsPerWeek, endTime) {
 }
 
 async function main({ users, days, txnsPerWeek, reset } = parseArgs()) {
+  assertSeedingAllowed();
   await initSchema();
 
   if (reset) await resetDemoData();
@@ -184,8 +221,8 @@ async function main({ users, days, txnsPerWeek, reset } = parseArgs()) {
   console.log(`Total transactions: ${grandTotal}`);
   console.log(`Flagged as fraud:   ${grandFraud} (${((grandFraud / grandTotal) * 100).toFixed(2)}%)`);
   console.log('Scoring method breakdown:', methodTotals);
-  console.log(`\nDemo users created with password "demo1234" (e.g. ${summaries[0]?.username}@${DEMO_EMAIL_DOMAIN})`);
-  console.log('Log in as admin (admin / admin123) to see everything across all users.');
+  console.log(`\nDemo users created (e.g. ${summaries[0]?.username}@${DEMO_EMAIL_DOMAIN})`);
+  console.log('Log in as the admin account to see everything across all users.');
 
   return { userCount: users, transactionCount: grandTotal, fraudCount: grandFraud };
 }
@@ -209,6 +246,7 @@ async function hasDemoData() {
  * doesn't keep appending more of it.
  */
 async function seedIfEmpty({ users, days, txnsPerWeek = 9 } = {}) {
+  assertSeedingAllowed();
   await initSchema();
   if (await hasDemoData()) {
     return { seeded: false, reason: 'demo data already present' };
@@ -217,7 +255,7 @@ async function seedIfEmpty({ users, days, txnsPerWeek = 9 } = {}) {
   return { seeded: true, ...result };
 }
 
-module.exports = { main, seedIfEmpty, hasDemoData };
+module.exports = { main, seedIfEmpty, hasDemoData, assertSeedingAllowed };
 
 // CLI entrypoint — only runs the process-level bits (db.close/exit) when
 // this file is executed directly (`node scripts/seedDemoData.js`), not
