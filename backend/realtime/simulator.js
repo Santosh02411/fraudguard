@@ -9,20 +9,21 @@
  * transaction comes from; the detection is real.
  *
  * Each tick:
- *   1. Picks a random existing non-admin user to attribute the
- *      transaction to (so it's a real FK-valid row, and that user's own
- *      dashboard/alerts update live if they're logged in).
+ *   1. Picks a random reserved DEMO account to attribute the transaction to
+ *      (a real FK-valid row). Never a real customer, and the row is flagged
+ *      is_synthetic so evaluation and monitoring ignore it.
  *   2. Builds a transaction using the same vocabulary the demo-data
  *      seeder and the ML model's training data use (scripts/
  *      demoVocabulary.js), biased toward "safe" or "high-risk" shapes
  *      by the configured `fraudRatio`.
  *   3. Scores it with analyzeTransactionHybrid — hard rules, ML model,
  *      rule-engine fallback, the works.
- *   4. Inserts the transaction (+ an alert, if warranted) and emits the
- *      normal transaction:new/alert:new events, PLUS a
- *      simulation:transaction event to the public 'simulation-feed'
- *      room (see realtime/socketServer.js) carrying the full merged
- *      payload the Live Feed page renders.
+ *   4. Atomically inserts the transaction (+ an alert, if warranted) and
+ *      emits ONE simulation:transaction event to the public
+ *      'simulation-feed' room (see realtime/socketServer.js), labelled
+ *      source:'simulation'. No transaction:new / alert:new events are sent
+ *      to user or admin rooms and nothing is written to the replay log, so
+ *      synthetic events cannot be mistaken for real ones.
  *
  * Single in-process simulation at a time — this is a demo tool, not a
  * load generator, and a Node interval is process-local anyway (doesn't
@@ -31,18 +32,18 @@
 
 const crypto = require('crypto');
 const transactionRepository = require('../models/transactionRepository');
-const alertRepository = require('../models/alertRepository');
+const { persistScoredTransaction } = require('../services/transactionPipeline');
 const userRepository = require('../models/userRepository');
 const { analyzeTransactionHybrid } = require('../models/fraudEngine');
+const riskPolicyRepository = require('../models/riskPolicyRepository');
+const fraudRuleRepository = require('../models/fraudRuleRepository');
+const { buildDecisionSpec } = require('../services/decisionSnapshot');
 const {
   MERCHANTS_BY_CATEGORY, SAFE_CATEGORIES, HIGH_RISK_CATEGORIES,
   SAFE_LOCATIONS, HIGH_RISK_LOCATIONS, pick, randRange,
 } = require('../scripts/demoVocabulary');
 const logger = require('../config/logger');
-const {
-  emitTransactionCreated, emitAlertCreated,
-  emitSimulationTransaction, emitSimulationStatus,
-} = require('./socketServer');
+const { emitSimulationTransaction, emitSimulationStatus } = require('./socketServer');
 
 const CARD_TYPES = ['credit', 'debit', 'prepaid'];
 const MIN_INTERVAL_MS = 500;
@@ -96,58 +97,64 @@ async function tick() {
   if (busy) return; // previous tick still in flight — skip this one rather than pile up
   busy = true;
   try {
-    const userIds = await userRepository.listNonAdminIds();
+    // Synthetic transactions are attributed ONLY to reserved demo accounts
+    // (config/demo.js), never to real customers: they would otherwise
+    // pollute a real user's history, statistics and alerts.
+    const userIds = await userRepository.listDemoUserIds();
     if (userIds.length === 0) {
-      logger.warn('Simulation tick skipped: no non-admin users to attribute transactions to');
+      logger.warn('Simulation tick skipped: no demo users to attribute synthetic transactions to (run the demo seed)');
       return;
     }
     const userId = pick(userIds);
     const txnData = buildSyntheticTransaction(state.fraudRatio);
 
-    const [recentTxns, blacklist] = await Promise.all([
+    const [recentTxns, blacklist, policy, ruleSet] = await Promise.all([
       transactionRepository.recentForUser(userId),
       transactionRepository.fraudDeviceAndIpBlacklist(),
+      riskPolicyRepository.getActive(),
+      fraudRuleRepository.getActiveRuleSet(),
     ]);
 
-    const analysis = await analyzeTransactionHybrid(txnData, recentTxns, blacklist);
+    const analysis = await analyzeTransactionHybrid(txnData, recentTxns, blacklist, undefined, undefined, ruleSet.config, policy);
 
-    const { lastInsertRowid: txnId } = await transactionRepository.insert({
-      user_id: userId,
-      ...txnData,
-      is_fraud: analysis.is_fraud,
-      fraud_score: analysis.fraud_score,
-      risk_level: analysis.risk_level,
-      fraud_reasons: analysis.fraud_reasons,
-      scoring_method: analysis.scoring_method,
-      model_version: analysis.model_version,
-      hard_flag_triggered: analysis.hard_flag_triggered,
-      shap_explanation: analysis.shap_explanation,
-      status: 'completed',
+    const flagged = analysis.risk_level === 'high' || analysis.risk_level === 'medium';
+    const persisted = await persistScoredTransaction({
+      decision: buildDecisionSpec({ analysis, ruleSet, historyCount: recentTxns.length }),
+      txn: {
+        user_id: userId,
+        ...txnData,
+        is_fraud: analysis.is_fraud,
+        fraud_score: analysis.fraud_score,
+        model_probability: analysis.model_probability,
+        policy_version: analysis.policy_version,
+        risk_level: analysis.risk_level,
+        fraud_reasons: analysis.fraud_reasons,
+        scoring_method: analysis.scoring_method,
+        model_version: analysis.model_version,
+        hard_flag_triggered: analysis.hard_flag_triggered,
+        shap_explanation: analysis.shap_explanation,
+        ml_latency_ms: analysis.ml_latency_ms,
+        is_synthetic: 1, // never counted as real traffic in evaluation/monitoring
+        status: 'completed',
+      },
+      alert: flagged
+        ? {
+            risk_level: analysis.risk_level,
+            message: `${analysis.risk_level === 'high' ? 'High risk' : 'Medium risk'} transaction detected at ${txnData.merchant}. Amount: $${txnData.amount.toFixed(2)}`,
+          }
+        : null,
+      // No durable events: synthetic activity travels ONLY on the public,
+      // clearly-labelled simulation feed below and is never replayable as
+      // if it were a real transaction.
+      buildEvents: () => [],
+      buildResponse: () => ({ status: 201, body: {} }),
     });
-
-    let newAlert = null;
-    if (analysis.risk_level === 'high' || analysis.risk_level === 'medium') {
-      const riskLabel = analysis.risk_level === 'high' ? 'High risk' : 'Medium risk';
-      const message = `${riskLabel} transaction detected at ${txnData.merchant}. Amount: $${txnData.amount.toFixed(2)}`;
-      const { lastInsertRowid: alertId } = await alertRepository.insert({
-        transaction_id: txnId, user_id: userId, message, risk_level: analysis.risk_level,
-      });
-      newAlert = {
-        id: alertId, transaction_id: txnId, user_id: userId, message,
-        risk_level: analysis.risk_level, resolved: 0, created_at: new Date().toISOString(),
-        merchant: txnData.merchant, amount: txnData.amount,
-      };
-    }
-
-    const newTxn = await transactionRepository.findById(txnId);
 
     state.transactionCount += 1;
     if (analysis.is_fraud) state.fraudCount += 1;
 
-    emitTransactionCreated(newTxn, { source: 'simulation' });
-    if (newAlert) emitAlertCreated(newAlert, { source: 'simulation' });
     emitSimulationTransaction({
-      transaction: newTxn,
+      transaction: persisted.newTxn,
       analysis: {
         is_fraud: analysis.is_fraud,
         fraud_score: analysis.fraud_score,
