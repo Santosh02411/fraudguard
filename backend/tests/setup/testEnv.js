@@ -22,3 +22,4 @@ process.env.ML_SERVICE_URL = 'http://127.0.0.1:1'; // deliberately unreachable â
 process.env.LOG_LEVEL = 'error'; // keep test output free of the app's own request/audit logs
 process.env.RATE_LIMIT_AUTH_MAX = '1000'; // tests fire many auth requests in a row; the real limit would false-fail them
 process.env.RATE_LIMIT_TRANSACTIONS_MAX = '1000';
+process.env.RELATIONSHIP_CACHE_TTL_MS = '0'; // tests mutate data between calls; production caches the graph briefly
