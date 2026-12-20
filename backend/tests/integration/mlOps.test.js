@@ -97,11 +97,11 @@ describe('ML ops (admin-only proxy to ml_service)', () => {
     expect(res.body.cleared).toBe(true);
   });
 
-  test('POST /ml/shadow/promote promotes the shadow model to primary', async () => {
-    mlAdminClient.promoteShadow.mockResolvedValue({ promoted: 'v2', previous_primary: 'v1' });
+  test('POST /ml/shadow/promote no longer promotes: agreement is not accuracy, use the change workflow', async () => {
     const res = await request(app).post(`${API}/admin/ml/shadow/promote`).set('Authorization', `Bearer ${adminToken}`);
-    expect(res.status).toBe(200);
-    expect(res.body.promoted).toBe('v2');
+    expect(res.status).toBe(410);
+    expect(res.body.code).toBe('USE_CHANGE_WORKFLOW');
+    expect(mlAdminClient.activate).not.toHaveBeenCalled();
   });
 
   test('a downstream ml_service failure surfaces as 503, not a crash', async () => {
