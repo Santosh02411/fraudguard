@@ -12,6 +12,7 @@
 
 jest.mock('../../models/mlClient');
 const { scoreWithML } = require('../../models/mlClient');
+const { DEFAULT_POLICY } = require('../../models/riskPolicy');
 const { checkHardRules, checkNetworkRisk, analyzeTransaction, analyzeTransactionHybrid } = require('../../models/fraudEngine');
 
 function baseTxn(overrides = {}) {
@@ -342,5 +343,56 @@ describe('checkNetworkRisk', () => {
     const result = checkNetworkRisk({ triggered: true, hardOverride: false, ring: { size: 5, confirmed_fraud_members: [] } });
     expect(result.hardOverride).toBe(false);
     expect(result.reasons[0]).toContain('shared with 4 other account(s)');
+  });
+});
+
+describe('analyzeTransactionHybrid — calibration guard (model out-of-distribution blind spot)', () => {
+  const mlLow = (features) => ({
+    fraud_score: 8, risk_level: 'low', is_fraud: 0, model_used: 'random_forest',
+    model_version: 'v2', top_factors: [], features,
+  });
+  const history = (n) => Array.from({ length: n }, (_, i) => ({
+    created_at: new Date(Date.now() - (i + 1) * 3600e3 * 6).toISOString(),
+    amount: 80, merchant: 'Whole Foods', location: 'New York, US',
+  }));
+
+  beforeEach(() => jest.clearAllMocks());
+
+  test('a purchase far above the account\'s own median is floored at medium, with a reason', async () => {
+    scoreWithML.mockResolvedValue(mlLow({ ratio_to_median_purchase_price: 30, distance_from_home: 0 }));
+    const r = await analyzeTransactionHybrid(baseTxn({ amount: 2400 }), history(10), {});
+    expect(r.risk_level).toBe('medium');
+    expect(r.fraud_score).toBe(DEFAULT_POLICY.medium_threshold); // floor = the policy's medium threshold
+    expect(r.is_fraud).toBe(0);
+    expect(r.scoring_method).toBe('ml_model+calibration_floor');
+    expect(r.ml_score_for_reference).toBe(8);
+    expect(r.fraud_reasons.join(' ')).toMatch(/usual spend/);
+  });
+
+  test('far-from-home travel with elevated spend is floored at medium', async () => {
+    scoreWithML.mockResolvedValue(mlLow({ ratio_to_median_purchase_price: 5, distance_from_home: 5570 }));
+    const r = await analyzeTransactionHybrid(baseTxn({ amount: 400, location: 'London, UK' }), history(10), {});
+    expect(r.risk_level).toBe('medium');
+    expect(r.fraud_reasons.join(' ')).toMatch(/km from home/);
+  });
+
+  test('thin history: a large absolute amount is floored at medium; a small one is not', async () => {
+    scoreWithML.mockResolvedValue(mlLow({ ratio_to_median_purchase_price: 1, distance_from_home: 0 }));
+    const big = await analyzeTransactionHybrid(baseTxn({ amount: 2000 }), [], {});
+    expect(big.risk_level).toBe('medium');
+    const small = await analyzeTransactionHybrid(baseTxn({ amount: 90 }), [], {});
+    expect(small.risk_level).toBe('low');
+    expect(small.scoring_method).toBe('ml_model');
+  });
+
+  test('never lowers a score the model already raised, and ignores normal spend', async () => {
+    scoreWithML.mockResolvedValue({ ...mlLow({ ratio_to_median_purchase_price: 30, distance_from_home: 0 }), fraud_score: 91, risk_level: 'high', is_fraud: 1 });
+    const hi = await analyzeTransactionHybrid(baseTxn({ amount: 2400 }), history(10), {});
+    expect(hi.fraud_score).toBe(91);
+    expect(hi.scoring_method).toBe('ml_model');
+
+    scoreWithML.mockResolvedValue(mlLow({ ratio_to_median_purchase_price: 1.1, distance_from_home: 0 }));
+    const normal = await analyzeTransactionHybrid(baseTxn({ amount: 85 }), history(10), {});
+    expect(normal.risk_level).toBe('low');
   });
 });
