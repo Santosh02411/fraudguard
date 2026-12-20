@@ -10,7 +10,11 @@
  * readable without quotes wrapping everything. */
 function escapeField(value) {
   if (value === null || value === undefined) return '';
-  const str = String(value);
+  let str = String(value);
+  // CSV/formula injection: a text value (merchant names, notes — all customer-controlled)
+  // that starts with = + - @ or a control char would be executed by Excel/Sheets.
+  // Genuine numbers are left alone; text gets a leading apostrophe.
+  if (typeof value === 'string' && /^[=+\-@\t\r]/.test(str)) str = `'${str}`;
   if (/[",\n\r]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }

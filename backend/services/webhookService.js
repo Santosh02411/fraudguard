@@ -24,6 +24,7 @@
 
 const crypto = require('crypto');
 const config = require('../config/env');
+const { assertSafeTarget } = require('./urlSafety');
 const logger = require('../config/logger');
 const webhookRepository = require('../models/webhookRepository');
 const metrics = require('../middleware/metrics');
@@ -39,6 +40,10 @@ function sign(secret, timestamp, payload) {
 }
 
 async function attemptDelivery(webhook, event, payload) {
+  let eventId = null;
+  try { eventId = JSON.parse(payload).id || null; } catch { /* payload is always JSON we built; header is best-effort */ }
+  // Re-check at delivery: the hostname may resolve somewhere new since registration (see services/urlSafety.js).
+  try { await assertSafeTarget(webhook.url); } catch (err) { return { ok: false, status: null, error: `blocked: ${err.message}` }; }
   const timestamp = Math.floor(Date.now() / 1000);
   const signature = sign(webhook.secret, timestamp, payload);
   const controller = new AbortController();
@@ -50,6 +55,7 @@ async function attemptDelivery(webhook, event, payload) {
       headers: {
         'Content-Type': 'application/json',
         'X-FraudGuard-Event': event,
+        ...(eventId ? { 'X-FraudGuard-Event-Id': eventId } : {}),
         'X-FraudGuard-Signature': `t=${timestamp},v1=${signature}`,
       },
       body: payload,
@@ -141,16 +147,21 @@ async function retryDelivery(queueRow) {
  * down the request that triggered the event.
  */
 function dispatch(userId, event, data) {
-  const payload = JSON.stringify({ event, data, timestamp: new Date().toISOString() });
-
-  webhookRepository.forUserAndEvent(userId, event)
-    .then((webhooks) => {
-      for (const webhook of webhooks) {
-        deliverFirstAttempt(webhook, event, payload)
-          .catch((err) => logger.error('Webhook dispatch threw unexpectedly', { webhookId: webhook.id, error: err.message }));
-      }
-    })
-    .catch((err) => logger.error('Webhook lookup failed', { userId, event, error: err.message }));
+  fanOut(userId, event, data).catch((err) => logger.error('Webhook lookup failed', { userId, event, error: err.message }));
 }
 
-module.exports = { dispatch, sign, retryDelivery, backoffMs };
+/**
+ * Delivers one event to every webhook the account subscribed for it, awaiting the first attempts. THROWS if the
+ * subscriber lookup fails (so the outbox can retry); a failing receiver never throws here — its failure is recorded
+ * and handed to the persistent retry queue. `eventId` is stable across retries and goes out as payload.id and the
+ * X-FraudGuard-Event-Id header so receivers can de-duplicate (the outbox delivers at-least-once).
+ */
+async function fanOut(userId, event, data, { eventId = null } = {}) {
+  const payload = JSON.stringify({ ...(eventId ? { id: eventId } : {}), event, data, timestamp: new Date().toISOString() });
+  const webhooks = await webhookRepository.forUserAndEvent(userId, event);
+  await Promise.all(webhooks.map((webhook) => deliverFirstAttempt(webhook, event, payload)
+    .catch((err) => logger.error('Webhook dispatch threw unexpectedly', { webhookId: webhook.id, error: err.message }))));
+  return { delivered_to: webhooks.length };
+}
+
+module.exports = { dispatch, fanOut, sign, retryDelivery, backoffMs };

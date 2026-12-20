@@ -40,16 +40,13 @@ async function sweepOnce() {
 
 function start() {
   if (intervalHandle) return; // already running — start() is safe to call more than once
-  intervalHandle = setInterval(() => { sweepOnce().catch(() => {}); }, config.webhookRetrySweepIntervalMs);
-  // Don't let this timer alone keep the Node process alive (e.g. during
-  // a graceful shutdown that's otherwise idle) — matches how a
-  // background interval like this is expected to behave.
-  intervalHandle.unref?.();
+  // runEvery records a heartbeat (visible on /health/ready), guards against overlap and never keeps the process alive.
+  intervalHandle = require('./lifecycle').runEvery('webhook_retry', config.webhookRetrySweepIntervalMs, sweepOnce);
 }
 
 function stop() {
   if (intervalHandle) {
-    clearInterval(intervalHandle);
+    intervalHandle();
     intervalHandle = null;
   }
 }
