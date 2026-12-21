@@ -51,8 +51,11 @@ app.use(cors({
     callback(AppError.forbidden('Not allowed by CORS'));
   },
   credentials: true,
+  exposedHeaders: ['X-Request-Id', 'X-API-Version', 'Deprecation', 'Sunset', 'Link', 'Retry-After', 'X-Export-Row-Count', 'X-Export-Row-Cap', 'X-Export-Truncated'],
 }));
-app.use(express.json());
+// Explicit body limit (default 256kb, JSON_BODY_LIMIT). Larger bodies get 413 from the error handler. Bulk import is
+// additionally capped at 50 rows by schema; evidence uploads have their own raw-body limit (routes/alerts.js).
+app.use(express.json({ limit: config.bodyLimit }));
 app.use(requestLogger);
 app.use(metrics.httpMetricsMiddleware);
 app.use(generalLimiter); // per-route limiters (auth, transactions) layer on top of this
@@ -79,8 +82,16 @@ app.get('/metrics', async (req, res) => {
 // introduces breaking changes, add routes/v2/ and repoint the /api
 // alias deliberately instead of leaving it silently pinned to v1.
 const v1Router = require('./routes/v1');
-app.use('/api/v1', v1Router);
-app.use('/api', v1Router);
+// Every API response names the version that served it. The unversioned alias also says it is deprecated (RFC 9745
+// `Deprecation` header) and points at the versioned path, so clients can find and migrate off it deliberately.
+const versionHeader = (req, res, next) => { res.setHeader('X-API-Version', 'v1'); next(); };
+const deprecatedAlias = (req, res, next) => {
+  res.setHeader('Deprecation', 'true');
+  res.setHeader('Link', `</api/v1${req.url.split('?')[0]}>; rel="successor-version"`);
+  next();
+};
+app.use('/api/v1', versionHeader, v1Router);
+app.use('/api', versionHeader, deprecatedAlias, v1Router);
 
 // 404 handler
 app.use((req, res, next) => next(AppError.notFound('Route not found')));

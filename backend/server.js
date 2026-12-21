@@ -4,6 +4,7 @@ const logger = require('./config/logger');
 const { initSchema } = require('./config/schema');
 const { initSocketServer } = require('./realtime/socketServer');
 const webhookRetryWorker = require('./services/webhookRetryWorker');
+const lifecycle = require('./services/lifecycle');
 const app = require('./app');
 
 // Socket.io needs the raw http.Server (it upgrades HTTP connections to
@@ -50,12 +51,50 @@ initSchema()
     // causes tests to hang or bleed into each other.
     if (!config.isTest) {
       webhookRetryWorker.start();
+      require('./services/outboxDispatcher').start(); // durable webhook outbox
+      lifecycle.runEvery('outbox_prune', 6 * 3600 * 1000, () => require('./models/outboxRepository').pruneDone(7), { critical: false });
+      require('./services/driftMonitorService').start(); // windowed/segmented drift snapshots + alerts
+      require('./services/verificationService').start(); // expires overdue verification challenges
+      // Real-time event log retention (see models/realtimeEventRepository.js).
+      const realtimeEvents = require('./models/realtimeEventRepository');
+      lifecycle.runEvery('realtime_prune', 60 * 60 * 1000, () => realtimeEvents.prune({ maxAgeHours: config.realtimeRetentionHours }), { immediate: true });
+      if (config.alertCases.escalationIntervalMs > 0) {
+        const escalation = require('./services/alertEscalationService');
+        lifecycle.runEvery('alert_escalation', config.alertCases.escalationIntervalMs, async () => {
+          const r = await escalation.sweep();
+          if (r.escalated) logger.warn('Overdue alerts escalated', r);
+        });
+      }
+      if (config.retention.autoRun) {
+        const retentionService = require('./services/retentionService');
+        lifecycle.runEvery('retention', config.retention.intervalHours * 3600 * 1000, async () => {
+          const r = await retentionService.run({ dryRun: false, actor: 'system:scheduler' });
+          logger.info('Retention run complete', r.results);
+        });
+      }
+      if (config.modelGovernance.healthIntervalMs > 0) {
+        const modelHealthService = require('./services/modelHealthService');
+        const modelGovernance = require('./services/modelGovernanceService');
+        lifecycle.runEvery('model_health', config.modelGovernance.healthIntervalMs, async () => {
+          const r = await modelHealthService.run({ governance: modelGovernance });
+          if (r.status === 'critical') logger.error('Model rollback trigger breached', { version: r.version, action: r.action, triggers: r.triggers.filter((t) => t.status === 'critical').map((t) => t.name) });
+        }, { critical: false });
+      }
     }
   })
   .catch((err) => {
     logger.error('Failed to initialize database', { error: err.message, stack: err.stack });
     process.exit(1);
   });
+
+// Graceful shutdown: drain (readiness -> 503), stop workers, finish in-flight requests, close realtime + database.
+// SHUTDOWN_TIMEOUT_MS bounds how long a stuck request can delay a deploy.
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.on(sig, () => lifecycle.shutdown({
+    server: httpServer, reason: sig, timeoutMs: Number(process.env.SHUTDOWN_TIMEOUT_MS) || 15000,
+    closers: [() => require('./realtime/socketServer').closeSocketServer(), () => require('./config/database').close?.()],
+  }));
+}
 
 // Don't let an unexpected background error crash the process silently —
 // log it with full detail so it's actually diagnosable.
