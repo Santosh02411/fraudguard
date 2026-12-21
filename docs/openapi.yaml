@@ -55,7 +55,97 @@ tags:
 security:
   - bearerAuth: []
 
+x-conventions:
+  errors: |
+    Every error body is `{ error, code, details?, requestId }`. Branch on `code` (VALIDATION_FAILED, UNAUTHORIZED, FORBIDDEN,
+    NOT_FOUND, CONFLICT, PAYLOAD_TOO_LARGE, RATE_LIMITED, SERVICE_UNAVAILABLE, INTERNAL_ERROR, ...), never on `error` text.
+    429 responses carry `Retry-After`.
+  versioning: |
+    Every response carries `X-API-Version`. `/api/v1/*` is the supported mount. The unversioned `/api/*` alias still works but
+    is marked `Deprecation: true` with a `Link: </api/v1/...>; rel="successor-version"` header.
+  exports: |
+    Exports are capped (`EXPORT_ROW_CAP`, default 10000). CSV responses carry `X-Export-Row-Count`, `X-Export-Row-Cap` and
+    `X-Export-Truncated: true|false`; the JSON account export has a `truncated` object per section. A truncated export is
+    incomplete: narrow the filters and export again.
+  pagination: |
+    List endpoints return `pagination: { page, limit, total, total_pages, has_next, has_prev }`.
 paths:
+  /customer-profiles:
+    get: { summary: Ranked, explainable customer risk profiles (admin; analyst aid only), responses: { "200": { description: OK } } }
+  /customer-profiles/{id}:
+    get: { summary: One account's profile with per-component evidence (audited), responses: { "200": { description: OK }, "404": { description: Not found } } }
+  /feedback/labels:
+    get: { summary: List feedback labels, responses: { "200": { description: OK } } }
+    post: { summary: Propose a fraud/legitimate label, responses: { "201": { description: Created }, "409": { description: ALREADY_LABELLED }, "422": { description: SYNTHETIC } } }
+  /feedback/labels/import-outcomes:
+    post: { summary: Propose labels from existing analyst verdicts (still need verification), responses: { "200": { description: OK } } }
+  /feedback/labels/{id}/verify:
+    post: { summary: Verify a label (a different investigator), responses: { "200": { description: OK }, "409": { description: SELF_VERIFICATION or NOT_PENDING } } }
+  /feedback/labels/{id}/reject:
+    post: { summary: Reject a proposed label, responses: { "200": { description: OK } } }
+  /feedback/labels/{id}/withdraw:
+    post: { summary: Withdraw a proposed or verified label, responses: { "200": { description: OK } } }
+  /feedback/retraining/readiness:
+    get: { summary: Verified label counts and what is missing, responses: { "200": { description: OK } } }
+  /feedback/retraining/datasets:
+    get: { summary: Frozen datasets, responses: { "200": { description: OK } } }
+    post: { summary: Build an immutable hashed dataset from verified labels, responses: { "201": { description: Created }, "422": { description: NOT_ENOUGH_LABELS or DATASET_TOO_SMALL } } }
+  /feedback/retraining/datasets/{id}/download:
+    get: { summary: Download the dataset CSV (audited; X-Content-SHA256 header), responses: { "200": { description: CSV } } }
+  /feedback/retraining/runs:
+    get: { summary: Retraining runs, responses: { "200": { description: OK } } }
+    post: { summary: Request a run (one open run at a time), responses: { "201": { description: Created }, "409": { description: RUN_IN_PROGRESS } } }
+  /feedback/retraining/runs/{id}:
+    get: { summary: Run status (refreshes from the ML service); candidate_ready is NOT serving, responses: { "200": { description: OK } } }
+  /feedback/retraining/runs/{id}/approve:
+    post: { summary: Approve a run (a different administrator), responses: { "200": { description: OK }, "409": { description: SELF_APPROVAL } } }
+  /feedback/retraining/runs/{id}/reject:
+    post: { summary: Reject a pending run, responses: { "200": { description: OK } } }
+  /feedback/retraining/runs/{id}/cancel:
+    post: { summary: Cancel a pending or approved run, responses: { "200": { description: OK } } }
+  /feedback/retraining/runs/{id}/start:
+    post: { summary: Start an approved run; trains a candidate only, responses: { "202": { description: Accepted } } }
+  /rule-proposals:
+    get: { summary: List rule/policy proposals (admin), responses: { "200": { description: OK } } }
+    post: { summary: Create a draft proposal, responses: { "201": { description: Created } } }
+  /rule-proposals/{id}/simulate:
+    post: { summary: Replay history through current vs proposed rules, responses: { "200": { description: Simulation report } } }
+  /rule-proposals/{id}/approve:
+    post: { summary: Approve (needs fresh simulation and a second admin), responses: { "200": { description: OK }, "409": { description: STALE_SIMULATION or SELF_APPROVAL } } }
+  /rule-proposals/{id}/reject:
+    post: { summary: Reject, responses: { "200": { description: OK } } }
+  /rule-proposals/{id}/activate:
+    post: { summary: Apply atomically, responses: { "200": { description: OK }, "409": { description: STALE_BASE } } }
+  /rule-proposals/{id}/rollback:
+    post: { summary: Roll back an active proposal, responses: { "200": { description: OK }, "409": { description: ROLLBACK_CONFLICT } } }
+  /verification/policy:
+    get: { summary: Active verification policy, responses: { "200": { description: OK } } }
+    put: { summary: Set policy (enforce needs confirm_enforce), responses: { "200": { description: OK } } }
+  /verification/policy/preview:
+    post: { summary: Preview a policy against recent traffic, responses: { "200": { description: OK } } }
+  /verification/effectiveness:
+    get: { summary: Challenge outcomes, friction and loss measures (observational), responses: { "200": { description: OK } } }
+  /verification/challenges:
+    get: { summary: Recent challenges, responses: { "200": { description: OK } } }
+  /verification/sweep:
+    post: { summary: Expire overdue challenges now, responses: { "200": { description: OK } } }
+  /model-monitoring/overview:
+    get: { summary: Health overview, responses: { "200": { description: OK } } }
+  /model-monitoring/operations:
+    get: { summary: Latency, failures, fallback and missing-feature rates, responses: { "200": { description: OK } } }
+  /model-monitoring/snapshots:
+    get: { summary: Persisted drift/quality snapshots, responses: { "200": { description: OK } } }
+  /model-monitoring/segments:
+    get: { summary: Drift by segment, responses: { "200": { description: OK } } }
+  /model-monitoring/alerts:
+    get: { summary: Open monitoring alerts, responses: { "200": { description: OK } } }
+  /model-monitoring/alerts/{id}/acknowledge:
+    post: { summary: Acknowledge an alert, responses: { "200": { description: OK } } }
+  /model-monitoring/run:
+    post: { summary: Run the monitor now, responses: { "200": { description: OK } } }
+  /model-monitoring/settings:
+    get: { summary: Thresholds, responses: { "200": { description: OK } } }
+    put: { summary: Update thresholds, responses: { "200": { description: OK } } }
   /health:
     get:
       tags: [System]
@@ -1341,6 +1431,245 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /health/live:
+    get:
+      tags: [System]
+      summary: Liveness probe
+      description: 200 while the process can answer. Checks nothing else, so a database outage never gets the pod restarted.
+      security: []
+      responses:
+        "200": { description: Alive }
+
+  /health/ready:
+    get:
+      tags: [System]
+      summary: Readiness probe
+      description: |
+        200 when the database answers and the service is not draining. 503 `not_ready` otherwise (database down, or SIGTERM
+        received and shutting down). Includes `workers` (background job heartbeats) and `status`: `ready` | `degraded`
+        (a critical worker is stale; still 200) | `not_ready`. ML status is reported but does not fail readiness.
+        Never cached (`Cache-Control: no-store`).
+      security: []
+      responses:
+        "200": { description: Ready or degraded }
+        "503": { description: Database unavailable or draining }
+
+  /alerts/metrics:
+    get:
+      tags: [Alerts]
+      summary: Team case metrics (admin)
+      responses: { "200": { description: Counts, false-positive rate, amounts, overdue } }
+
+  /alerts/{id}/case:
+    get:
+      tags: [Alerts]
+      summary: Full case view (admin)
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses: { "200": { description: Alert with claim, comments, evidence list } }
+
+  /alerts/{id}/claim:
+    post:
+      tags: [Alerts]
+      summary: Claim (lease) or heartbeat a case (admin)
+      description: Returns 409 `ALERT_LOCKED` if another investigator holds a live lease; `force` + `reason` takes over (audited).
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses: { "200": { description: Claimed }, "409": { description: ALERT_LOCKED } }
+    delete:
+      tags: [Alerts]
+      summary: Release a claim (admin)
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses: { "200": { description: Released } }
+
+  /alerts/{id}/status:
+    patch:
+      tags: [Alerts]
+      summary: Set investigation status (admin)
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses: { "200": { description: Updated }, "409": { description: ALERT_LOCKED or VERSION_CONFLICT } }
+
+  /alerts/{id}/severity:
+    patch:
+      tags: [Alerts]
+      summary: Change severity with a reason; recomputes deadline (admin)
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses: { "200": { description: Updated } }
+
+  /alerts/{id}/escalate:
+    post:
+      tags: [Alerts]
+      summary: Manually escalate (admin)
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses: { "200": { description: Escalated } }
+
+  /alerts/{id}/comments:
+    get:
+      tags: [Alerts]
+      summary: List comments (admin)
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses: { "200": { description: Comments } }
+    post:
+      tags: [Alerts]
+      summary: Add an append-only comment (admin)
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses: { "201": { description: Created } }
+
+  /alerts/{id}/evidence:
+    get:
+      tags: [Alerts]
+      summary: List evidence (admin)
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses: { "200": { description: Evidence metadata } }
+    post:
+      tags: [Alerts]
+      summary: Upload evidence as a raw body (PNG/JPEG/PDF/text, content-sniffed) (admin)
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses: { "201": { description: Stored }, "413": { description: Too large }, "415": { description: Type not allowed } }
+
+  /alerts/{id}/evidence/{evidenceId}:
+    get:
+      tags: [Alerts]
+      summary: Download evidence (attachment, sha256-verified) (admin)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: evidenceId, in: path, required: true, schema: { type: integer } }
+      responses: { "200": { description: File }, "500": { description: Integrity check failed } }
+
+  /alerts/{id}/outcome:
+    patch:
+      tags: [Alerts]
+      summary: Record loss/recovered/prevented amounts on confirmed fraud (admin)
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses: { "200": { description: Updated } }
+
+  /admin/model-performance:
+    get:
+      tags: [Admin]
+      summary: Model performance against confirmed outcomes (admin)
+      description: Precision, recall and false-positive-rate estimates, PR-AUC, weekly series, breakdowns, model-version comparison and review backlog. See docs/OUTCOMES_CASES_RELATIONSHIPS.md for label definitions and limits.
+      parameters:
+        - { name: days, in: query, schema: { type: integer, minimum: 7, maximum: 365, default: 90 } }
+        - { name: maturity_days, in: query, schema: { type: integer, minimum: 1, maximum: 180, default: 30 } }
+        - { name: format, in: query, schema: { type: string, enum: [json, csv], default: json } }
+      responses: { "200": { description: Report (JSON or CSV) } }
+
+  /investigations:
+    get:
+      tags: [Cases]
+      summary: List cases (admin)
+      responses: { "200": { description: Page of cases } }
+    post:
+      tags: [Cases]
+      summary: Create a case from alerts and/or transactions (admin)
+      description: 409 `ITEM_IN_OTHER_CASE` if an item already belongs to another case.
+      responses: { "201": { description: Created }, "409": { description: Item already in another case } }
+
+  /investigations/by-item:
+    get:
+      tags: [Cases]
+      summary: Which case holds this alert or transaction
+      responses: { "200": { description: "{ case_id }" } }
+
+  /investigations/{id}:
+    get:
+      tags: [Cases]
+      summary: Case with contents, links and summary
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses: { "200": { description: Case detail } }
+    patch:
+      tags: [Cases]
+      summary: Update title, summary or priority (optimistic `version`)
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses: { "200": { description: Updated }, "409": { description: VERSION_CONFLICT } }
+
+  /investigations/{id}/timeline:
+    get:
+      tags: [Cases]
+      summary: Chronological case, alert, dispute and transaction timeline
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses: { "200": { description: Timeline } }
+
+  /investigations/{id}/suggestions:
+    get:
+      tags: [Cases]
+      summary: Unassigned alerts sharing an account, device or IP (leads only)
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses: { "200": { description: Suggestions } }
+
+  /investigations/{id}/items:
+    post:
+      tags: [Cases]
+      summary: Add alerts/transactions
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses: { "200": { description: Added }, "409": { description: ITEM_IN_OTHER_CASE or case closed } }
+
+  /investigations/{id}/items/{type}/{itemId}:
+    delete:
+      tags: [Cases]
+      summary: Remove an alert (with its transaction) or an unpaired transaction
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: type, in: path, required: true, schema: { type: string, enum: [alert, transaction] } }
+        - { name: itemId, in: path, required: true, schema: { type: integer } }
+      responses: { "200": { description: Removed } }
+
+  /investigations/{id}/assign:
+    patch:
+      tags: [Cases]
+      summary: Assign to an investigator or unassign
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses: { "200": { description: Updated } }
+
+  /investigations/{id}/status:
+    patch:
+      tags: [Cases]
+      summary: Change status; reopening a closed case requires a reason
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses: { "200": { description: Updated }, "409": { description: BAD_TRANSITION or VERSION_CONFLICT } }
+
+  /investigations/{id}/comments:
+    post:
+      tags: [Cases]
+      summary: Add a note to the timeline
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses: { "201": { description: Timeline } }
+
+  /investigations/{id}/close:
+    post:
+      tags: [Cases]
+      summary: Close with outcome confirmed_fraud / legitimate / inconclusive
+      description: With `resolve_alerts`, resolves open alerts with the matching verdict; alerts locked by another investigator are skipped and returned in `alerts_skipped`.
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses: { "200": { description: Closed } }
+
+  /relationships/clusters:
+    get:
+      tags: [Relationships]
+      summary: Strongly linked account clusters with itemised risk scores (admin)
+      responses: { "200": { description: Clusters } }
+
+  /relationships/clusters/{id}:
+    get:
+      tags: [Relationships]
+      summary: One cluster (ids like c42 are recomputed from live data)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: Cluster }, "404": { description: Not found } }
+
+  /relationships/signals:
+    get:
+      tags: [Relationships]
+      summary: Accounts with repeated small transactions
+      responses: { "200": { description: Signals } }
+
+  /relationships/graph:
+    get:
+      tags: [Relationships]
+      summary: Expand from a transaction or account (1-2 hops); audited
+      parameters:
+        - { name: transactionId, in: query, schema: { type: integer } }
+        - { name: userId, in: query, schema: { type: integer } }
+        - { name: depth, in: query, schema: { type: integer, minimum: 1, maximum: 2, default: 1 } }
+      responses: { "200": { description: Nodes and edges }, "404": { description: Not found } }
+
   /alerts/{id}/resolve:
     patch:
       tags: [Alerts]
@@ -2101,6 +2430,93 @@ paths:
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
 
+  /admin/risk-policy:
+    get:
+      tags: [Admin]
+      summary: Active risk policy, history, limits and score meaning
+      responses:
+        "200":
+          description: Policy in force
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RiskPolicyOverview" }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    put:
+      tags: [Admin]
+      summary: Save new thresholds as a new policy version
+      description: History is append-only. A change note (10-500 chars) is mandatory and is audited with before/after values. Takes effect on the next transaction scored.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RiskPolicyInput" }
+      responses:
+        "200":
+          description: New policy version created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  policy: { $ref: "#/components/schemas/RiskPolicy" }
+                  previous: { $ref: "#/components/schemas/RiskPolicy" }
+        "400":
+          description: Invalid thresholds, missing note, or identical to the active policy
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/risk-policy/simulate:
+    post:
+      tags: [Admin]
+      summary: Dry-run candidate thresholds against reviewed history
+      description: Changes nothing. Reports flagged volume, confirmed fraud caught and missed, and legitimate transactions flagged, current vs candidate. Labels exist only at or above the lowest alert score; the response warns when a candidate goes below it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: "#/components/schemas/RiskPolicyThresholds" }
+                - type: object
+                  properties:
+                    days: { type: integer, minimum: 1, maximum: 365, default: 30 }
+      responses:
+        "200":
+          description: Simulation result
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "400":
+          description: Invalid thresholds
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/risk-policy/calibration:
+    get:
+      tags: [Admin]
+      summary: Does a score still mean what it claims?
+      description: Predicted vs observed confirmed-fraud rate per score band with Wilson 95% intervals, status (insufficient_data, consistent, drifting), results per decision path, and hard-rule overrides evaluated separately from the model.
+      parameters:
+        - { name: days, in: query, schema: { type: integer, minimum: 1, maximum: 365, default: 30 } }
+      responses:
+        "200":
+          description: Calibration report
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
   /admin/ml/shadow/clear:
     post:
       tags: [Admin]
@@ -2121,20 +2537,15 @@ paths:
   /admin/ml/shadow/promote:
     post:
       tags: [Admin]
-      summary: Promote the shadow version to primary
-      description: Requires an active shadow deployment — set one first via `POST /admin/ml/shadow/set`.
+      deprecated: true
+      summary: Removed — use the model change workflow
+      description: |
+        Always returns 410. Shadow-score agreement is not evidence of accuracy, so
+        promotion goes through `POST /admin/ml/change-requests` (gates, labelled
+        comparison, a second admin's approval).
       responses:
-        "200":
-          description: Promoted
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  promoted: { type: string, example: v2 }
-                  previous_primary: { type: string, example: v1 }
-        "400":
-          description: No shadow model is currently set
+        "410":
+          description: Disabled (code `USE_CHANGE_WORKFLOW`)
           content:
             application/json:
               schema:
@@ -2143,8 +2554,173 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
-        "503":
-          $ref: "#/components/responses/ServiceUnavailable"
+
+  /admin/ml/change-requests:
+    get:
+      tags: [Admin]
+      summary: Promotion history (every model change request, newest first)
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [pending_approval, approved, applying, applied, apply_failed, rejected, cancelled] } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        "200": { description: Change requests with requester, decider, reason, checklist and gate reports }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Admin]
+      summary: Request a promotion or rollback (runs the gates)
+      description: |
+        Runs integrity, compatibility, schema, calibration and metric gates plus the
+        same-benchmark labelled comparison (can take tens of seconds). Hard failures, and a
+        challenger that is worse on labelled data, return `422 GATES_BLOCK` with the report
+        and store nothing. Only one open request per action (`409 CHANGE_ALREADY_OPEN`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, version, reason, checklist]
+              properties:
+                action: { type: string, enum: [promote, rollback] }
+                version: { type: string, example: v4 }
+                reason: { type: string, minLength: 20 }
+                checklist: { type: object, additionalProperties: { type: boolean }, description: Every item from GET /admin/ml/change-requests/checklist must be true }
+      responses:
+        "201": { description: Pending approval }
+        "400": { description: Checklist incomplete (`CHECKLIST_INCOMPLETE`) or invalid body }
+        "409": { description: Version already serving, or another request is open }
+        "422": { description: Blocked by gates (`GATES_BLOCK`) }
+
+  /admin/ml/change-requests/checklist:
+    get:
+      tags: [Admin]
+      summary: Checklists the requester must confirm
+      responses:
+        "200": { description: "{ checklists: { promote: [...], rollback: [...] } }" }
+
+  /admin/ml/change-requests/{id}/approve:
+    post:
+      tags: [Admin]
+      summary: Approve and apply (a different admin than the requester)
+      description: |
+        Every `insufficient`/`warn` gate in the stored report must be listed in
+        `acknowledged_gates`. Hard gates are re-run at apply time; the serving model must still
+        be the one the request was made against. `version` (or `If-Match`) guards against
+        concurrent edits (`409 VERSION_CONFLICT`).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [note]
+              properties:
+                note: { type: string, minLength: 10 }
+                acknowledged_gates: { type: array, items: { type: string } }
+                version: { type: integer }
+      responses:
+        "200": { description: Applied }
+        "400": { description: Gates not acknowledged (`GATES_NOT_ACKNOWLEDGED`) }
+        "403": { description: Requester cannot approve their own request (`FOUR_EYES`) }
+        "409": { description: Not pending, stale base, gates failed at apply time, or the ML service refused (`APPLY_FAILED`) }
+
+  /admin/ml/change-requests/{id}/reject:
+    post:
+      tags: [Admin]
+      summary: Reject a pending request
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Rejected }
+        "409": { description: Not pending }
+
+  /admin/ml/change-requests/{id}/cancel:
+    post:
+      tags: [Admin]
+      summary: Cancel your own pending request
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200": { description: Cancelled }
+        "403": { description: Only the requester can cancel }
+
+  /admin/ml/gates/{version}:
+    get:
+      tags: [Admin]
+      summary: Dry-run the gates for a version
+      parameters:
+        - { name: version, in: path, required: true, schema: { type: string } }
+        - { name: compare, in: query, schema: { type: string, enum: ["false"] }, description: "`false` skips the challenger-only evidence gates (rollback view)" }
+      responses:
+        "200": { description: Gate report }
+
+  /admin/ml/outcome-evaluation/{version}:
+    get:
+      tags: [Admin]
+      summary: Challenger vs incumbent on analyst verdicts (real transactions)
+      parameters:
+        - { name: version, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "Evaluation; `insufficient` below the sample floors, with its selection-bias caveats" }
+
+  /admin/outbox:
+    get:
+      tags: [Admin]
+      summary: Durable event outbox (admin)
+      description: |
+        Counts by status (`pending`, `processing`, `done`, `dead`) and recent rows. Webhook events are written in the same
+        database transaction as the change they describe and delivered at least once (receivers de-duplicate on
+        the `X-FraudGuard-Event-Id` header). `dead` rows exhausted `OUTBOX_MAX_ATTEMPTS`.
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [pending, processing, done, dead] } }
+      responses:
+        "200": { description: Summary and rows }
+  /admin/outbox/{id}/requeue:
+    post:
+      tags: [Admin]
+      summary: Requeue a dead outbox event (admin)
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+      responses:
+        "200": { description: Requeued }
+        "404": { description: Not found, or not in `dead` status }
+
+  /admin/ml/health:
+    get:
+      tags: [Admin]
+      summary: Rollback triggers for the serving model
+      responses:
+        "200": { description: latency_p95, fallback_rate, score_distribution, confirmed_outcomes + recent events }
+  /admin/ml/health/evaluate:
+    post:
+      tags: [Admin]
+      summary: Evaluate now (records breaches; rolls back only if MODEL_AUTO_ROLLBACK is enabled)
+      responses:
+        "200": { description: Report with the action taken }
+
+  /events:
+    get:
+      tags: [Realtime]
+      summary: Replay events missed while disconnected (cursor-paginated)
+      description: |
+        Events strictly after `after`, oldest first. A user sees only their own events, an admin
+        all real events; simulation events are never returned. `gap: true` means part of the log
+        was pruned — reload state instead of trusting the replay.
+      parameters:
+        - { name: after, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+        - { name: types, in: query, schema: { type: string }, description: "comma list of transaction:new, alert:new" }
+        - { name: min_risk, in: query, schema: { type: string, enum: [all, medium, high] } }
+      responses:
+        "200": { description: "{ events, next_cursor, has_more, head, oldest_available, gap }" }
+  /events/head:
+    get:
+      tags: [Realtime]
+      summary: Latest event id (starting cursor) and transport status
+      responses:
+        "200": { description: "{ head, oldest_available, transport }" }
 
   /api-keys:
     post:
@@ -2604,6 +3180,39 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /admin/transactions/{id}/decision-history:
+    get:
+      summary: Append-only decision history + investigator/admin actions + hash-chain status (admin)
+      parameters: [{name: id, in: path, required: true, schema: {type: integer}}]
+      responses: {'200': {description: Timeline}, '404': {description: Not found}}
+  /admin/transactions/{id}/decision-history/verify:
+    get:
+      summary: Recompute the hash chain (admin)
+      parameters: [{name: id, in: path, required: true, schema: {type: integer}}]
+      responses: {'200': {description: "{valid, records, problems[]}"}}
+  /admin/transactions/{id}/rescore:
+    post:
+      summary: Rescore with current model/rules; appends a record, never overwrites the original (admin)
+      parameters: [{name: id, in: path, required: true, schema: {type: integer}}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [reason], properties: {reason: {type: string, minLength: 10}, apply: {type: boolean, default: false}}}}}}
+      responses: {'201': {description: Recorded (and applied if apply=true)}, '503': {description: ML unavailable; nothing recorded}}
+  /admin/transactions/{id}/legal-holds:
+    post:
+      summary: Place a legal hold (exempts the transaction's history from retention)
+      parameters: [{name: id, in: path, required: true, schema: {type: integer}}]
+      responses: {'201': {description: Hold placed}}
+  /admin/transactions/{id}/legal-holds/{holdId}:
+    delete:
+      summary: Release a legal hold
+      parameters: [{name: id, in: path, required: true, schema: {type: integer}}, {name: holdId, in: path, required: true, schema: {type: integer}}]
+      responses: {'200': {description: Released}}
+  /admin/retention:
+    get: {summary: Effective retention policy and recent runs, responses: {'200': {description: OK}}}
+  /admin/retention/run:
+    post:
+      summary: Run retention (dry run by default; a real run needs dry_run=false and a reason)
+      responses: {'200': {description: Counts and digest}}
+
 components:
   securitySchemes:
     bearerAuth:
@@ -2688,6 +3297,37 @@ components:
             $ref: "#/components/schemas/ErrorResponse"
 
   schemas:
+    RiskPolicyThresholds:
+      type: object
+      required: [medium_threshold, high_threshold]
+      properties:
+        medium_threshold: { type: number, description: "Score (probability x 100) at or above which a transaction is sent to review" }
+        high_threshold: { type: number, description: "Score at or above which a transaction is treated as fraud" }
+        review_capacity_per_day: { type: integer, nullable: true }
+    RiskPolicyInput:
+      allOf:
+        - { $ref: "#/components/schemas/RiskPolicyThresholds" }
+        - type: object
+          required: [note]
+          properties:
+            note: { type: string, minLength: 10, maxLength: 500 }
+    RiskPolicy:
+      type: object
+      properties:
+        version: { type: integer }
+        medium_threshold: { type: number }
+        high_threshold: { type: number }
+        review_capacity_per_day: { type: integer, nullable: true }
+        note: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+    RiskPolicyOverview:
+      type: object
+      properties:
+        active: { $ref: "#/components/schemas/RiskPolicy" }
+        history: { type: array, items: { $ref: "#/components/schemas/RiskPolicy" } }
+        defaults: { $ref: "#/components/schemas/RiskPolicyThresholds" }
+        limits: { type: object, additionalProperties: true }
+        score_meaning: { type: string }
     ErrorResponse:
       type: object
       properties:
@@ -2723,6 +3363,9 @@ components:
           properties:
             total_transactions: { type: integer }
             fraud_rate: { type: number, format: float }
+            is_demo:
+              type: boolean
+              description: True for seeded demo accounts (reserved @demo.fraudguard.io domain). Real sign-ups on that domain are rejected.
 
     RegisterRequest:
       type: object
@@ -2799,7 +3442,9 @@ components:
         location: { type: string }
         card_type: { type: string }
         is_fraud: { type: integer, enum: [0, 1] }
-        fraud_score: { type: number, format: float }
+        fraud_score: { type: number, format: float, description: "Calibrated probability of fraud x 100 when the model is calibrated" }
+        model_probability: { type: number, format: float, nullable: true, description: "Calibrated P(fraud) from the model, before any policy" }
+        policy_version: { type: integer, nullable: true, description: "Risk policy version that produced risk_level" }
         risk_level: { type: string, enum: [low, medium, high] }
         fraud_reasons:
           type: array

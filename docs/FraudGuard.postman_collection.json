@@ -11301,6 +11301,151 @@
             "auth": null
           },
           "response": []
+        },
+        {
+          "name": "Get risk policy",
+          "request": {
+            "name": "Get risk policy",
+            "description": {
+              "content": "Active policy, history, limits, score meaning.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "admin",
+                "risk-policy"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": []
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "method": "GET",
+            "auth": null,
+            "body": {}
+          },
+          "response": [],
+          "id": "76621dea-ccee-47f4-8406-911515dae2b0"
+        },
+        {
+          "name": "Update risk policy",
+          "request": {
+            "name": "Update risk policy",
+            "description": {
+              "content": "New audited version; note required.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "admin",
+                "risk-policy"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": []
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "method": "PUT",
+            "auth": null,
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"medium_threshold\": 10,\n  \"high_threshold\": 50,\n  \"review_capacity_per_day\": 40,\n  \"note\": \"Quarterly review of thresholds\"\n}"
+            }
+          },
+          "response": [],
+          "id": "e1c06d17-7bf2-4311-b4c6-1aeb88cc6030"
+        },
+        {
+          "name": "Simulate risk policy",
+          "request": {
+            "name": "Simulate risk policy",
+            "description": {
+              "content": "Dry-run thresholds against reviewed history.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "admin",
+                "risk-policy",
+                "simulate"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": []
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "method": "POST",
+            "auth": null,
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"medium_threshold\": 5,\n  \"high_threshold\": 40,\n  \"days\": 30\n}"
+            }
+          },
+          "response": [],
+          "id": "87e857dd-f39f-4ba1-bb52-1c6c423acf01"
+        },
+        {
+          "name": "Risk policy calibration",
+          "request": {
+            "name": "Risk policy calibration",
+            "description": {
+              "content": "Predicted vs observed fraud rate per score band.",
+              "type": "text/plain"
+            },
+            "url": {
+              "path": [
+                "admin",
+                "risk-policy",
+                "calibration"
+              ],
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "query": [
+                {
+                  "key": "days",
+                  "value": "30"
+                }
+              ]
+            },
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "method": "GET",
+            "auth": null,
+            "body": {}
+          },
+          "response": [],
+          "id": "2df1b150-2bb4-4f3b-9118-784c20978962"
         }
       ]
     },

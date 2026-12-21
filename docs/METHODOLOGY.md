@@ -120,7 +120,10 @@ the "why" is never buried behind a single score.
 
 ## Thresholds and the precision/recall trade-off
 
-Score → risk level: `0–39` low, `40–69` medium (review), `70–100` high
+Score → risk level (updated): the score is now a calibrated probability × 100 and the
+thresholds are an admin-configurable, versioned risk policy (default review ≥ 10,
+fraud ≥ 50; see `docs/MODEL_VALIDATION.md`). The rule-engine fallback still uses
+the fixed bands `0–39` low, `40–69` medium (review), `70–100` high
 (alert). These aren't arbitrary — they encode a **three-way decision**
 (auto-approve / human review / auto-flag) instead of a binary cutoff,
 because forcing a binary threshold on an inherently uncertain score
