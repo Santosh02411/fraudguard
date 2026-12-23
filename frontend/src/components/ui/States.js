@@ -10,7 +10,7 @@ export function LoadingState({ label = 'Loading...', rows }) {
     // Skeleton rows for table-shaped content — avoids a layout jump when
     // real data arrives.
     return (
-      <div className="p-6 space-y-3 animate-pulse">
+      <div className="p-6 space-y-3 animate-pulse" role="status" aria-busy="true" aria-label={label}>
         {Array.from({ length: rows }).map((_, i) => (
           <div key={i} className="h-10 bg-white/5 rounded-lg" style={{ animationDelay: `${i * 40}ms` }} />
         ))}
@@ -18,8 +18,8 @@ export function LoadingState({ label = 'Loading...', rows }) {
     );
   }
   return (
-    <div className="flex flex-col items-center justify-center gap-3 p-12 text-gray-400 animate-page-in">
-      <RefreshCw size={22} className="animate-spin text-purple-400" />
+    <div className="flex flex-col items-center justify-center gap-3 p-12 text-gray-400 animate-page-in" role="status" aria-busy="true">
+      <RefreshCw size={22} className="animate-spin text-purple-400" aria-hidden="true" />
       <p className="text-sm">{label}</p>
     </div>
   );
@@ -32,9 +32,9 @@ export function LoadingState({ label = 'Loading...', rows }) {
  */
 export function ErrorState({ message = 'Something went wrong.', onRetry }) {
   return (
-    <div className="flex flex-col items-center justify-center gap-3 p-12 text-center animate-page-in">
+    <div role="alert" className="flex flex-col items-center justify-center gap-3 p-12 text-center animate-page-in">
       <div className="w-12 h-12 rounded-full bg-red-500/10 flex items-center justify-center">
-        <AlertCircle size={22} className="text-red-400" />
+        <AlertCircle size={22} className="text-red-400" aria-hidden="true" />
       </div>
       <div>
         <p className="text-red-400 text-sm font-medium">{message}</p>
@@ -58,7 +58,7 @@ export function ErrorState({ message = 'Something went wrong.', onRetry }) {
 export function EmptyState({ icon: Icon = Inbox, title = 'Nothing here yet', subtitle }) {
   return (
     <div className="flex flex-col items-center justify-center gap-2 p-12 text-center text-gray-500 animate-page-in">
-      <Icon size={36} className="opacity-30 mb-1" />
+      <Icon size={36} className="opacity-30 mb-1" aria-hidden="true" />
       <p>{title}</p>
       {subtitle && <p className="text-xs text-gray-600">{subtitle}</p>}
     </div>
