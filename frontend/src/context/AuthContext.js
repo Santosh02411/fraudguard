@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import axios from 'axios';
+import { describeError, emitApiNotice } from '../utils/apiError';
 
 const AuthContext = createContext(null);
 
@@ -71,11 +72,23 @@ api.interceptors.response.use(
         return api(originalRequest);
       } catch (refreshErr) {
         clearSession();
-        window.location.href = '/login';
+        emitApiNotice({ kind: 'warning', message: 'Your session has expired. Please sign in again.' });
+        window.location.href = '/login?reason=expired';
         return Promise.reject(refreshErr);
       }
     }
 
+    // Failures no single page owns surface once, centrally. Validation/404/409 stay with the form or page that
+    // knows what to say. `err.friendly` gives every catch block the same classified shape.
+    const friendly = describeError(err);
+    err.friendly = friendly;
+    const silent = originalRequest?.silent;
+    if (!silent) {
+      if (friendly.kind === 'rate_limit') emitApiNotice({ kind: 'warning', message: friendly.message });
+      else if (friendly.kind === 'offline' || friendly.kind === 'outage') emitApiNotice({ kind: 'error', message: friendly.message });
+      else if (friendly.kind === 'server') emitApiNotice({ kind: 'error', message: friendly.message });
+      else if (friendly.kind === 'forbidden' && !isAuthRoute) emitApiNotice({ kind: 'warning', message: friendly.message });
+    }
     return Promise.reject(err);
   }
 );
