@@ -1,6 +1,7 @@
 import React from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Cell, ResponsiveContainer, ReferenceLine } from 'recharts';
 import { BrainCircuit, AlertTriangle, Info } from 'lucide-react';
+import ChartFrame from './ui/ChartFrame';
 
 const RISK_COLOR = '#ef4444';   // pushed score toward fraud
 const SAFE_COLOR = '#10b981';   // pushed score toward safe
@@ -29,7 +30,8 @@ function ContributionTooltip({ active, payload }) {
  */
 export default function FraudScoreExplanation({ analysis }) {
   const shap = analysis?.shap_explanation || [];
-  const usedModel = analysis?.scoring_method === 'ml_model' || analysis?.scoring_method === 'hard_rule_override+ml';
+  const method = analysis?.scoring_method || '';
+  const usedModel = method.startsWith('ml_model') || method.endsWith('+ml');
 
   if (!usedModel || shap.length === 0) {
     return (
@@ -59,6 +61,7 @@ export default function FraudScoreExplanation({ analysis }) {
       <p className="text-gray-500 text-xs mb-3">
         SHAP contribution of each signal to this transaction's model score. Red pushes toward fraud, green pushes toward safe.
       </p>
+      <ChartFrame label="Fraud score explanation" summary={`Largest contributions to the model score: ${data.slice(0, 5).map((d) => `${d.feature || d.name} ${d.shap_value > 0 ? 'raises' : 'lowers'} the risk (${d.shap_value.toFixed(2)})`).join('; ')}.`}>
       <ResponsiveContainer width="100%" height={Math.max(data.length * 34, 90)}>
         <BarChart data={data} layout="vertical" margin={{ top: 0, right: 16, bottom: 0, left: 0 }}>
           <CartesianGrid strokeDasharray="3 3" stroke="#ffffff10" horizontal={false} />
@@ -82,6 +85,7 @@ export default function FraudScoreExplanation({ analysis }) {
           </Bar>
         </BarChart>
       </ResponsiveContainer>
+      </ChartFrame>
       {analysis.model_used && (
         <p className="text-gray-600 text-[11px] mt-2 flex items-center gap-1">
           <AlertTriangle size={11} /> Scored by {analysis.model_used} (model v{analysis.model_version})

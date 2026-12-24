@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { Shield, LayoutDashboard, PlusCircle, List, Bell, Scale, BarChart2, Settings, LogOut, Radio, Menu, X, UserCog, Upload } from 'lucide-react';
+import { Shield, LayoutDashboard, PlusCircle, List, Bell, Scale, BarChart2, Settings, LogOut, Radio, Menu, X, UserCog, Upload, FolderOpen, Network, LineChart, FlaskConical, ShieldQuestion, UserSearch, ClipboardCheck } from 'lucide-react';
 import NotificationBell from './NotificationBell';
 
 export default function Navbar() {
@@ -45,6 +45,31 @@ export default function Navbar() {
       <NavLink to="/live-feed" className={navClass} onClick={() => setMobileOpen(false)}>
         <Radio size={16} /> Live Feed
       </NavLink>
+      {user?.role === 'admin' && (
+        <>
+          <NavLink to="/cases" className={navClass} onClick={() => setMobileOpen(false)}>
+            <FolderOpen size={16} /> Cases
+          </NavLink>
+          <NavLink to="/relationships" className={navClass} onClick={() => setMobileOpen(false)}>
+            <Network size={16} /> Relationships
+          </NavLink>
+          <NavLink to="/customer-profiles" className={navClass} onClick={() => setMobileOpen(false)}>
+            <UserSearch size={16} /> Profiles
+          </NavLink>
+          <NavLink to="/feedback" className={navClass} onClick={() => setMobileOpen(false)}>
+            <ClipboardCheck size={16} /> Feedback
+          </NavLink>
+          <NavLink to="/verification" className={navClass} onClick={() => setMobileOpen(false)}>
+            <ShieldQuestion size={16} /> Verification
+          </NavLink>
+          <NavLink to="/rule-lab" className={navClass} onClick={() => setMobileOpen(false)}>
+            <FlaskConical size={16} /> Rule Lab
+          </NavLink>
+          <NavLink to="/model-performance" className={navClass} onClick={() => setMobileOpen(false)}>
+            <LineChart size={16} /> Model
+          </NavLink>
+        </>
+      )}
       {user?.role === 'admin' && (
         <NavLink to="/admin" className={navClass} onClick={() => setMobileOpen(false)}>
           <Settings size={16} /> Admin

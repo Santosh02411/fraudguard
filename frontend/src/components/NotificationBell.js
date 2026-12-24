@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { api, useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { Bell, AlertTriangle } from 'lucide-react';
+import { formatDateTime } from '../utils/format';
 
 const MAX_SHOWN = 8;
 
@@ -39,7 +40,7 @@ export default function NotificationBell() {
 
   useEffect(() => {
     if (!socket) return undefined;
-    const onAlert = (alert) => setAlerts(prev => [alert, ...prev].slice(0, MAX_SHOWN));
+    const onAlert = ({ alert }) => setAlerts(prev => [alert, ...prev.filter(a => a.id !== alert.id)].slice(0, MAX_SHOWN));
     socket.on('alert:new', onAlert);
     return () => socket.off('alert:new', onAlert);
   }, [socket]);
@@ -103,7 +104,7 @@ export default function NotificationBell() {
                     <AlertTriangle size={14} className={`mt-0.5 shrink-0 ${a.risk_level === 'high' ? 'text-red-400' : 'text-yellow-400'}`} />
                     <div className="min-w-0">
                       <p className="text-gray-200 text-xs">{a.message}</p>
-                      <p className="text-gray-500 text-[11px] mt-0.5">{new Date(a.created_at).toLocaleString()}</p>
+                      <p className="text-gray-500 text-[11px] mt-0.5">{formatDateTime(a.created_at)}</p>
                     </div>
                   </div>
                 </Link>

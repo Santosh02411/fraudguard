@@ -78,7 +78,7 @@ describe('NotificationBell', () => {
     fireEvent.click(screen.getByTitle('Notifications')); // close
 
     act(() => {
-      socketHandlers['alert:new']({ id: 9, message: 'Fresh alert', risk_level: 'high', created_at: new Date().toISOString() });
+      socketHandlers['alert:new']({ id: 77, type: 'alert:new', alert: { id: 9, message: 'Fresh alert', risk_level: 'high', created_at: new Date().toISOString() } });
     });
 
     expect(await screen.findByText('1')).toBeInTheDocument();
