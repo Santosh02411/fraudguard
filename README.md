@@ -439,26 +439,7 @@ npm start
 
 Your browser should automatically open at **http://localhost:3000**
 
----
-
-## 🔐 Login Credentials
-
-### Admin Account (pre-created automatically)
-- **Username:** `admin`
-- **Password:** `admin123`
-
-  Bootstrapped directly by `config/schema.js` on first startup, not
-  through the registration endpoint — it's exempt from the password
-  strength rules below (see "Security" section) so this documented
-  convenience credential keeps working. Change `ADMIN_PASSWORD` before
-  deploying anywhere real.
-
-### Create New Accounts
-Click **Register** on the login page to create a regular user account.
-Passwords must be at least 8 characters with an uppercase letter, a
-lowercase letter, a number, and a symbol — see "Security" below.
-
----
+--
 
 ## 🧪 How to Test the App
 
