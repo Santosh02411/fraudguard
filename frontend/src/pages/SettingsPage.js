@@ -6,6 +6,10 @@ import {
   Copy, RefreshCw, Plus, Trash2, Webhook, Code2, Eye, Download,
 } from 'lucide-react';
 import { downloadJson } from '../utils/download';
+import { formatDateTime, formatDate } from '../utils/format';
+import { useDialogs } from '../context/DialogContext';
+import { useNotifications } from '../context/NotificationContext';
+import { LoadingState, ErrorState } from '../components/ui/States';
 
 const inputClass = "w-full bg-[#0a0f14] border border-white/20 rounded-lg px-4 py-2.5 text-white focus:outline-none focus:border-purple-500 transition-colors";
 const labelClass = "block text-sm text-gray-300 mb-1";
@@ -65,16 +69,16 @@ function ChangePasswordCard() {
     <Card icon={KeyRound} title="Change Password" description="Changing your password signs you out of every other session.">
       <form onSubmit={handleSubmit} className="space-y-3">
         <div>
-          <label className={labelClass}>Current password</label>
-          <input type="password" value={form.currentPassword} onChange={e => setForm(f => ({ ...f, currentPassword: e.target.value }))} className={inputClass} required />
+          <label className={labelClass} htmlFor="settingspage-f1">Current password</label>
+          <input id="settingspage-f1" type="password" value={form.currentPassword} onChange={e => setForm(f => ({ ...f, currentPassword: e.target.value }))} className={inputClass} required />
         </div>
         <div>
-          <label className={labelClass}>New password</label>
-          <input type="password" value={form.newPassword} onChange={e => setForm(f => ({ ...f, newPassword: e.target.value }))} className={inputClass} required />
+          <label className={labelClass} htmlFor="settingspage-f2">New password</label>
+          <input id="settingspage-f2" type="password" value={form.newPassword} onChange={e => setForm(f => ({ ...f, newPassword: e.target.value }))} className={inputClass} required />
         </div>
         <div>
-          <label className={labelClass}>Confirm new password</label>
-          <input type="password" value={form.confirmPassword} onChange={e => setForm(f => ({ ...f, confirmPassword: e.target.value }))} className={inputClass} required />
+          <label className={labelClass} htmlFor="settingspage-f3">Confirm new password</label>
+          <input id="settingspage-f3" type="password" value={form.confirmPassword} onChange={e => setForm(f => ({ ...f, confirmPassword: e.target.value }))} className={inputClass} required />
         </div>
         {error && <p className="text-red-400 text-sm">{error}</p>}
         {success && <p className="text-green-400 text-sm">{success}</p>}
@@ -153,12 +157,12 @@ function ChangeEmailCard({ user, onUpdated }) {
 
       <form onSubmit={handleSubmit} className="space-y-3">
         <div>
-          <label className={labelClass}>New email</label>
-          <input type="email" value={newEmail} onChange={e => setNewEmail(e.target.value)} className={inputClass} placeholder="new@example.com" required />
+          <label className={labelClass} htmlFor="settingspage-f4">New email</label>
+          <input id="settingspage-f4" type="email" value={newEmail} onChange={e => setNewEmail(e.target.value)} className={inputClass} placeholder="new@example.com" required />
         </div>
         <div>
-          <label className={labelClass}>Current password</label>
-          <input type="password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} className={inputClass} required />
+          <label className={labelClass} htmlFor="settingspage-f5">Current password</label>
+          <input id="settingspage-f5" type="password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} className={inputClass} required />
         </div>
         {error && <p className="text-red-400 text-sm">{error}</p>}
         {success && <p className="text-green-400 text-sm">{success}</p>}
@@ -294,8 +298,8 @@ function MfaCard({ user, onUpdated }) {
             {copied && <p className="text-green-400 text-xs mt-1">Copied!</p>}
           </div>
           <div>
-            <label className={labelClass}>6-digit code</label>
-            <input
+            <label className={labelClass} htmlFor="settingspage-f6">6-digit code</label>
+            <input id="settingspage-f6"
               type="text" inputMode="numeric" value={code}
               onChange={e => setCode(e.target.value.trim())}
               className={`${inputClass} text-center tracking-[0.3em]`}
@@ -326,7 +330,10 @@ function MfaCard({ user, onUpdated }) {
 }
 
 function ApiKeysCard() {
+  const { confirm } = useDialogs();
+  const notifications = useNotifications();
   const [keys, setKeys] = useState([]);
+  const [loadError, setLoadError] = useState('');
   const [loading, setLoading] = useState(true);
   const [name, setName] = useState('');
   const [creating, setCreating] = useState(false);
@@ -335,7 +342,8 @@ function ApiKeysCard() {
 
   const load = () => {
     setLoading(true);
-    api.get('/api-keys').then(({ data }) => setKeys(data.apiKeys)).finally(() => setLoading(false));
+    setLoadError('');
+    api.get('/api-keys').then(({ data }) => setKeys(data.apiKeys)).catch((e) => setLoadError(e.friendly?.message || 'Could not load your API keys.')).finally(() => setLoading(false));
   };
 
   useEffect(() => { load(); }, []);
@@ -357,8 +365,9 @@ function ApiKeysCard() {
   };
 
   const revoke = async (id) => {
-    await api.delete(`/api-keys/${id}`);
-    load();
+    const ok = await confirm({ title: 'Revoke this API key?', body: 'Anything using it stops working immediately. This cannot be undone.', confirmLabel: 'Revoke key', danger: true });
+    if (!ok) return;
+    try { await api.delete(`/api-keys/${id}`); notifications.success('API key revoked.'); load(); } catch (e) { notifications.error(e.friendly?.message || 'Could not revoke the key.'); }
   };
 
   const copyKey = () => navigator.clipboard?.writeText(newKey.key);
@@ -377,7 +386,9 @@ function ApiKeysCard() {
       )}
 
       {loading ? (
-        <p className="text-gray-500 text-sm">Loading...</p>
+        <LoadingState rows={2} />
+      ) : loadError ? (
+        <ErrorState message={loadError} onRetry={load} />
       ) : keys.length === 0 ? (
         <p className="text-gray-500 text-sm mb-4">No API keys yet.</p>
       ) : (
@@ -388,7 +399,7 @@ function ApiKeysCard() {
                 <p className="text-white truncate">{k.name}</p>
                 <p className="text-gray-500 text-xs">
                   <code>{k.key_prefix}...</code> &middot; {k.scopes.join(', ')}
-                  {k.revoked_at ? <span className="text-red-400"> &middot; revoked</span> : k.last_used_at ? ` · last used ${new Date(k.last_used_at).toLocaleDateString()}` : ' · never used'}
+                  {k.revoked_at ? <span className="text-red-400"> &middot; revoked</span> : k.last_used_at ? ` · last used ${formatDate(k.last_used_at)}` : ' · never used'}
                 </p>
               </div>
               {!k.revoked_at && (
@@ -403,8 +414,8 @@ function ApiKeysCard() {
 
       <form onSubmit={create} className="flex items-end gap-2">
         <div className="flex-1">
-          <label className={labelClass}>New key name</label>
-          <input type="text" value={name} onChange={e => setName(e.target.value)} className={inputClass} placeholder="e.g. Production Backend" required />
+          <label className={labelClass} htmlFor="settingspage-f7">New key name</label>
+          <input id="settingspage-f7" type="text" value={name} onChange={e => setName(e.target.value)} className={inputClass} placeholder="e.g. Production Backend" required />
         </div>
         <button type="submit" disabled={creating} className="flex items-center gap-1 bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white px-4 py-2.5 rounded-lg text-sm font-medium transition-colors shrink-0">
           <Plus size={14} /> Create
@@ -450,7 +461,10 @@ function EventCheckboxes({ selected, onChange }) {
 }
 
 function WebhooksCard() {
+  const { confirm } = useDialogs();
+  const notifications = useNotifications();
   const [webhooks, setWebhooks] = useState([]);
+  const [loadError, setLoadError] = useState('');
   const [loading, setLoading] = useState(true);
   const [url, setUrl] = useState('');
   const [events, setEvents] = useState(['transaction.flagged']);
@@ -471,7 +485,8 @@ function WebhooksCard() {
 
   const load = () => {
     setLoading(true);
-    api.get('/webhooks').then(({ data }) => setWebhooks(data.webhooks)).finally(() => setLoading(false));
+    setLoadError('');
+    api.get('/webhooks').then(({ data }) => setWebhooks(data.webhooks)).catch((e) => setLoadError(e.friendly?.message || 'Could not load your webhooks.')).finally(() => setLoading(false));
   };
 
   useEffect(() => { load(); }, []);
@@ -499,8 +514,9 @@ function WebhooksCard() {
   };
 
   const remove = async (id) => {
-    await api.delete(`/webhooks/${id}`);
-    load();
+    const ok = await confirm({ title: 'Delete this webhook?', body: 'Deliveries stop and its delivery history is removed. This cannot be undone.', confirmLabel: 'Delete webhook', danger: true });
+    if (!ok) return;
+    try { await api.delete(`/webhooks/${id}`); notifications.success('Webhook deleted.'); load(); } catch (e) { notifications.error(e.friendly?.message || 'Could not delete the webhook.'); }
   };
 
   const viewDeliveries = async (id) => {
@@ -546,7 +562,9 @@ function WebhooksCard() {
       )}
 
       {loading ? (
-        <p className="text-gray-500 text-sm">Loading...</p>
+        <LoadingState rows={2} />
+      ) : loadError ? (
+        <ErrorState message={loadError} onRetry={load} />
       ) : webhooks.length === 0 ? (
         <p className="text-gray-500 text-sm mb-4">No webhooks yet.</p>
       ) : (
@@ -590,7 +608,7 @@ function WebhooksCard() {
                   ) : deliveries.map(d => (
                     <p key={d.id} className="text-xs">
                       <span className={d.success ? 'text-green-400' : 'text-red-400'}>{d.success ? '✓' : '✗'}</span>{' '}
-                      <span className="text-gray-400">{new Date(d.created_at).toLocaleString()}</span>{' '}
+                      <span className="text-gray-400">{formatDateTime(d.created_at)}</span>{' '}
                       <span className="text-gray-500">— {d.response_status ?? d.error ?? 'no response'} (attempt {d.attempt})</span>
                     </p>
                   ))}
@@ -603,8 +621,8 @@ function WebhooksCard() {
 
       <form onSubmit={create}>
         <div className="mb-3">
-          <label className={labelClass}>New webhook URL</label>
-          <input type="url" value={url} onChange={e => setUrl(e.target.value)} className={inputClass} placeholder="https://your-app.example.com/fraudguard-hook" required />
+          <label className={labelClass} htmlFor="settingspage-f8">New webhook URL</label>
+          <input id="settingspage-f8" type="url" value={url} onChange={e => setUrl(e.target.value)} className={inputClass} placeholder="https://your-app.example.com/fraudguard-hook" required />
         </div>
         <div className="mb-3">
           <label className={labelClass}>Events</label>

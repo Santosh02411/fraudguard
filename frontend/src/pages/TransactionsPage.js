@@ -1,12 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../context/AuthContext';
 import { Link } from 'react-router-dom';
-import { Filter, X, ChevronLeft, ChevronRight, List, Download } from 'lucide-react';
+import { Filter, X, List, Download } from 'lucide-react';
 import { LoadingState, ErrorState, EmptyState } from '../components/ui/States';
 import { downloadBlobResponse } from '../utils/download';
 import PageHeading from '../components/ui/PageHeading';
 import DotBadge from '../components/ui/DotBadge';
 import { RISK_STYLE, RISK_DOT } from '../constants/risk';
+import { formatDate } from '../utils/format';
+import Pagination from '../components/ui/Pagination';
+import { formatCurrency } from '../utils/format';
 
 const PAGE_SIZE = 20;
 const EMPTY_FILTERS = { merchant: '', category: '', riskLevel: '', amountMin: '', amountMax: '', dateFrom: '', dateTo: '' };
@@ -106,8 +109,8 @@ export default function TransactionsPage() {
       {showFilters && (
         <form onSubmit={applyFilters} className="bg-[#111820] border border-white/10 rounded-xl p-4 sm:p-5 mb-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div>
-            <label className="block text-xs text-gray-400 mb-1">Merchant</label>
-            <input
+            <label className="block text-xs text-gray-400 mb-1" htmlFor="transactionspage-f1">Merchant</label>
+            <input id="transactionspage-f1"
               type="text"
               value={filters.merchant}
               onChange={e => setFilters(f => ({ ...f, merchant: e.target.value }))}
@@ -116,8 +119,8 @@ export default function TransactionsPage() {
             />
           </div>
           <div>
-            <label className="block text-xs text-gray-400 mb-1">Category</label>
-            <select
+            <label className="block text-xs text-gray-400 mb-1" htmlFor="transactionspage-f2">Category</label>
+            <select id="transactionspage-f2"
               value={filters.category}
               onChange={e => setFilters(f => ({ ...f, category: e.target.value }))}
               className="w-full bg-[#0a0f14] border border-white/20 rounded-lg px-3 py-2 text-sm text-white"
@@ -127,8 +130,8 @@ export default function TransactionsPage() {
             </select>
           </div>
           <div>
-            <label className="block text-xs text-gray-400 mb-1">Risk Level</label>
-            <select
+            <label className="block text-xs text-gray-400 mb-1" htmlFor="transactionspage-f3">Risk Level</label>
+            <select id="transactionspage-f3"
               value={filters.riskLevel}
               onChange={e => setFilters(f => ({ ...f, riskLevel: e.target.value }))}
               className="w-full bg-[#0a0f14] border border-white/20 rounded-lg px-3 py-2 text-sm text-white"
@@ -141,8 +144,8 @@ export default function TransactionsPage() {
           </div>
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="block text-xs text-gray-400 mb-1">Min $</label>
-              <input
+              <label className="block text-xs text-gray-400 mb-1" htmlFor="transactionspage-f4">Min $</label>
+              <input id="transactionspage-f4"
                 type="number" min="0" step="0.01"
                 value={filters.amountMin}
                 onChange={e => setFilters(f => ({ ...f, amountMin: e.target.value }))}
@@ -150,8 +153,8 @@ export default function TransactionsPage() {
               />
             </div>
             <div>
-              <label className="block text-xs text-gray-400 mb-1">Max $</label>
-              <input
+              <label className="block text-xs text-gray-400 mb-1" htmlFor="transactionspage-f5">Max $</label>
+              <input id="transactionspage-f5"
                 type="number" min="0" step="0.01"
                 value={filters.amountMax}
                 onChange={e => setFilters(f => ({ ...f, amountMax: e.target.value }))}
@@ -160,8 +163,8 @@ export default function TransactionsPage() {
             </div>
           </div>
           <div>
-            <label className="block text-xs text-gray-400 mb-1">From</label>
-            <input
+            <label className="block text-xs text-gray-400 mb-1" htmlFor="transactionspage-f6">From</label>
+            <input id="transactionspage-f6"
               type="date"
               value={filters.dateFrom}
               onChange={e => setFilters(f => ({ ...f, dateFrom: e.target.value }))}
@@ -169,8 +172,8 @@ export default function TransactionsPage() {
             />
           </div>
           <div>
-            <label className="block text-xs text-gray-400 mb-1">To</label>
-            <input
+            <label className="block text-xs text-gray-400 mb-1" htmlFor="transactionspage-f7">To</label>
+            <input id="transactionspage-f7"
               type="date"
               value={filters.dateTo}
               onChange={e => setFilters(f => ({ ...f, dateTo: e.target.value }))}
@@ -217,40 +220,18 @@ export default function TransactionsPage() {
                         <Link to={`/transactions/${t.id}`} className="text-white hover:text-purple-400 transition-colors">{t.merchant}</Link>
                       </td>
                       <td className="px-4 sm:px-6 py-3 text-gray-400 capitalize">{t.category}</td>
-                      <td className="px-4 sm:px-6 py-3 text-white tabular-nums">${Number(t.amount).toFixed(2)}</td>
+                      <td className="px-4 sm:px-6 py-3 text-white tabular-nums">{formatCurrency(t.amount)}</td>
                       <td className="px-4 sm:px-6 py-3">
                         <DotBadge label={t.risk_level} colorClass={RISK_STYLE[t.risk_level]} dotClass={RISK_DOT[t.risk_level]} />
                       </td>
-                      <td className="px-4 sm:px-6 py-3 text-gray-500">{new Date(t.created_at).toLocaleDateString()}</td>
+                      <td className="px-4 sm:px-6 py-3 text-gray-500">{formatDate(t.created_at)}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
 
-            {pageInfo && pageInfo.total_pages > 1 && (
-              <div className="flex items-center justify-between px-6 py-4 border-t border-white/10">
-                <span className="text-xs text-gray-500">
-                  Page {pageInfo.page} of {pageInfo.total_pages} &middot; {pageInfo.total} total
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => load(page - 1)}
-                    disabled={!pageInfo.has_prev || loading}
-                    className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-sm text-gray-300 bg-white/5 hover:bg-white/10 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                  >
-                    <ChevronLeft size={14} /> Prev
-                  </button>
-                  <button
-                    onClick={() => load(page + 1)}
-                    disabled={!pageInfo.has_next || loading}
-                    className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-sm text-gray-300 bg-white/5 hover:bg-white/10 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                  >
-                    Next <ChevronRight size={14} />
-                  </button>
-                </div>
-              </div>
-            )}
+            <Pagination pagination={pageInfo} onPageChange={load} busy={loading} label="transactions" />
           </>
         )}
       </div>

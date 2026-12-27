@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import PageHeading from '../components/ui/PageHeading';
 import { RISK_TEXT } from '../constants/risk';
+import { formatCurrency } from '../utils/format';
 
 // Kept in sync with backend/schemas/transactionSchemas.js and
 // pages/NewTransactionPage.js's own copy of the same lists.
@@ -253,7 +254,7 @@ export default function BulkImportPage() {
                       <p className="text-red-400 text-sm flex items-center gap-1"><AlertTriangle size={14} /> {r.error}</p>
                     ) : (
                       <Link to={`/transactions/${r.transaction.id}`} className="text-white text-sm hover:underline transition-colors">
-                        {r.transaction.merchant} — ${Number(r.transaction.amount).toFixed(2)}
+                        {r.transaction.merchant} — {formatCurrency(r.transaction.amount)}
                       </Link>
                     )}
                   </div>

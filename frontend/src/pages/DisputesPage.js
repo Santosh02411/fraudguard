@@ -9,6 +9,8 @@ import { downloadBlobResponse } from '../utils/download';
 import PageHeading from '../components/ui/PageHeading';
 import StatCard from '../components/ui/StatCard';
 import DotBadge from '../components/ui/DotBadge';
+import { formatDateTime, formatDate } from '../utils/format';
+import { formatCurrency } from '../utils/format';
 
 const STATUS_LABEL = {
   opened: 'Opened',
@@ -131,14 +133,21 @@ export default function DisputesPage() {
     setBusyId(id);
     setTransitionError('');
     try {
-      const { data } = await api.patch(`/disputes/${id}`, { status: nextStatus, note: note || undefined });
+      const current = disputes.find(d => d.id === id);
+      const { data } = await api.patch(`/disputes/${id}`, { status: nextStatus, note: note || undefined, version: current?.version });
       setDisputes(prev => prev.map(d => (d.id === id ? data.dispute : d)));
       setTransitioningId(null);
       if (isAdmin) {
         api.get('/disputes/financial-summary').then(res => setSummary(res.data)).catch(() => {});
       }
     } catch (err) {
-      setTransitionError(err.response?.data?.error || 'Failed to update the dispute');
+      if (err.response?.status === 409 && err.response?.data?.details?.code === 'VERSION_CONFLICT') {
+        const latest = err.response.data.details.current;
+        if (latest) setDisputes(prev => prev.map(d => (d.id === id ? latest : d)));
+        setTransitionError('Someone else just updated this dispute, so your change was not applied. Review the latest state and try again if it is still needed.');
+      } else {
+        setTransitionError(err.response?.data?.error || 'Failed to update the dispute');
+      }
     } finally {
       setBusyId(null);
     }
@@ -190,7 +199,7 @@ export default function DisputesPage() {
         <div>
           <PageHeading icon={Scale} title="Disputes" subtitle="Chargeback and dispute case tracking" />
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           <button
             onClick={openNewDisputeForm}
             className="flex items-center gap-2 bg-purple-600 hover:bg-purple-700 text-white px-4 py-2 rounded-lg text-sm transition-colors"
@@ -234,8 +243,8 @@ export default function DisputesPage() {
           ) : (
             <form onSubmit={submitOpenDispute}>
               <div className="mb-3">
-                <label className="block text-xs text-gray-400 mb-1">Transaction</label>
-                <select
+                <label className="block text-xs text-gray-400 mb-1" htmlFor="disputespage-f1">Transaction</label>
+                <select id="disputespage-f1"
                   required
                   value={openForm.transaction_id}
                   onChange={e => setOpenForm(f => ({ ...f, transaction_id: e.target.value }))}
@@ -244,14 +253,14 @@ export default function DisputesPage() {
                   <option value="">Select a transaction…</option>
                   {(openTxnOptions || []).map(t => (
                     <option key={t.id} value={t.id}>
-                      #{t.id} — {t.merchant} — ${Number(t.amount).toFixed(2)} — {new Date(t.created_at).toLocaleDateString()}
+                      #{t.id} — {t.merchant} — {formatCurrency(t.amount)} — {formatDate(t.created_at)}
                     </option>
                   ))}
                 </select>
               </div>
               <div className="mb-3">
-                <label className="block text-xs text-gray-400 mb-1">Why are you disputing this charge?</label>
-                <textarea
+                <label className="block text-xs text-gray-400 mb-1" htmlFor="disputespage-f2">Why are you disputing this charge?</label>
+                <textarea id="disputespage-f2"
                   required
                   minLength={1}
                   maxLength={500}
@@ -263,10 +272,10 @@ export default function DisputesPage() {
                 />
               </div>
               <div className="mb-3">
-                <label className="block text-xs text-gray-400 mb-1">
-                  Amount to dispute <span className="text-gray-600">{selectedTxn ? `(optional — defaults to the full $${Number(selectedTxn.amount).toFixed(2)})` : '(optional)'}</span>
+                <label className="block text-xs text-gray-400 mb-1" htmlFor="disputespage-f3">
+                  Amount to dispute <span className="text-gray-600">{selectedTxn ? `(optional — defaults to the full ${formatCurrency(selectedTxn.amount)})` : '(optional)'}</span>
                 </label>
-                <input
+                <input id="disputespage-f3"
                   type="number" step="0.01" min="0.01" max={selectedTxn?.amount}
                   value={openForm.amount_disputed}
                   onChange={e => setOpenForm(f => ({ ...f, amount_disputed: e.target.value }))}
@@ -290,8 +299,8 @@ export default function DisputesPage() {
       {isAdmin && summary && (
         <div className="stagger grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-6 sm:mb-8">
           <StatCard title="Total Disputes" value={summary.total_disputes} />
-          <StatCard title="Amount Won" value={`$${summary.amount_won.toFixed(2)}`} color="text-green-400" />
-          <StatCard title="Amount Lost" value={`$${summary.amount_lost.toFixed(2)}`} color="text-red-400" />
+          <StatCard title="Amount Won" value={`${formatCurrency(summary.amount_won)}`} color="text-green-400" />
+          <StatCard title="Amount Lost" value={`${formatCurrency(summary.amount_lost)}`} color="text-red-400" />
           <StatCard
             title="Win Rate"
             value={summary.win_rate === null ? '—' : `${summary.win_rate}%`}
@@ -303,8 +312,8 @@ export default function DisputesPage() {
       {showFilters && (
         <form onSubmit={applyFilter} className="bg-[#111820] border border-white/10 rounded-xl p-4 sm:p-5 mb-4 flex flex-wrap items-end gap-3">
           <div>
-            <label className="block text-xs text-gray-400 mb-1">Status</label>
-            <select
+            <label className="block text-xs text-gray-400 mb-1" htmlFor="disputespage-f4">Status</label>
+            <select id="disputespage-f4"
               value={status}
               onChange={e => setStatus(e.target.value)}
               className="bg-[#0a0f14] border border-white/20 rounded-lg px-3 py-2 text-sm text-white"
@@ -371,13 +380,13 @@ export default function DisputesPage() {
                           <p className="text-gray-400 text-xs mt-1 italic">&ldquo;{dispute.resolution_note}&rdquo;</p>
                         )}
                         <p className="text-gray-500 text-xs mt-1 flex items-center gap-1">
-                          <Clock size={12} /> Opened {new Date(dispute.opened_at).toLocaleString()}
+                          <Clock size={12} /> Opened {formatDateTime(dispute.opened_at)}
                         </p>
                       </div>
                     </div>
                     <div className="flex items-center gap-3 shrink-0 pl-14 sm:pl-0">
                       <Link to={`/transactions/${dispute.transaction_id}`} className="text-right hover:underline transition-colors">
-                        <span className="text-white font-semibold tabular-nums block">${Number(dispute.amount_disputed).toFixed(2)}</span>
+                        <span className="text-white font-semibold tabular-nums block">{formatCurrency(dispute.amount_disputed)}</span>
                         <span className="text-gray-400 text-xs">{dispute.merchant}</span>
                       </Link>
                       {isAdmin && nextSteps.length > 0 && transitioningId !== dispute.id && (
@@ -393,8 +402,8 @@ export default function DisputesPage() {
 
                   {transitioningId === dispute.id && (
                     <div className="mt-4 ml-0 sm:ml-14 bg-black/20 rounded-lg p-4">
-                      <label className="block text-xs text-gray-400 mb-1">Note (optional)</label>
-                      <textarea
+                      <label className="block text-xs text-gray-400 mb-1" htmlFor="disputespage-f5">Note (optional)</label>
+                      <textarea id="disputespage-f5"
                         value={note}
                         onChange={e => setNote(e.target.value)}
                         rows={2}

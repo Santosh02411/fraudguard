@@ -75,8 +75,8 @@ export default function ResetPasswordPage() {
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>
-                <label className={labelClass}>New password</label>
-                <input
+                <label className={labelClass} htmlFor="resetpasswordpage-f1">New password</label>
+                <input id="resetpasswordpage-f1"
                   type="password"
                   value={password}
                   onChange={e => setPassword(e.target.value)}
@@ -89,8 +89,8 @@ export default function ResetPasswordPage() {
                 </p>
               </div>
               <div>
-                <label className={labelClass}>Confirm new password</label>
-                <input
+                <label className={labelClass} htmlFor="resetpasswordpage-f2">Confirm new password</label>
+                <input id="resetpasswordpage-f2"
                   type="password"
                   value={confirmPassword}
                   onChange={e => setConfirmPassword(e.target.value)}

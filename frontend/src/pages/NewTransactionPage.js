@@ -6,6 +6,7 @@ import {
   ShoppingBag, Plane, Laptop, Coins, Dice5, Ghost, ListChecks, ShieldQuestion,
 } from 'lucide-react';
 import PageHeading from '../components/ui/PageHeading';
+import { formatCurrency } from '../utils/format';
 
 // Kept in sync with the ML model's training vocabulary
 // (ml_service/generate_dataset.py MERCHANT_CATEGORIES) and location table
@@ -202,7 +203,7 @@ export default function NewTransactionPage() {
       // only its status does (pending_step_up -> completed/blocked) —
       // so merge the updated row into the existing analysis view rather
       // than treating this as a fresh scoring result.
-      setResult(prev => ({ ...prev, transaction: data.transaction }));
+      setResult(prev => ({ ...prev, transaction: data.transaction, challenge_status: data.challenge_status || (outcome === 'success' ? 'verified' : 'failed') }));
       setStepUp(null);
     } catch (err) {
       setStepUpError(err.response?.data?.error || 'Failed to resolve the step-up challenge');
@@ -284,8 +285,8 @@ export default function NewTransactionPage() {
             <form onSubmit={handleSubmit} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className={labelClass}>Amount ($)</label>
-                  <input
+                  <label className={labelClass} htmlFor="newtransactionpage-f1">Amount ($)</label>
+                  <input id="newtransactionpage-f1"
                     type="number"
                     step="0.01"
                     min="0.01"
@@ -297,8 +298,8 @@ export default function NewTransactionPage() {
                   />
                 </div>
                 <div>
-                  <label className={labelClass}>Merchant</label>
-                  <input
+                  <label className={labelClass} htmlFor="newtransactionpage-f2">Merchant</label>
+                  <input id="newtransactionpage-f2"
                     type="text"
                     value={form.merchant}
                     onChange={e => handleFieldChange({ merchant: e.target.value })}
@@ -311,8 +312,8 @@ export default function NewTransactionPage() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className={labelClass}>Category</label>
-                  <select
+                  <label className={labelClass} htmlFor="newtransactionpage-f3">Category</label>
+                  <select id="newtransactionpage-f3"
                     value={form.category}
                     onChange={e => handleFieldChange({ category: e.target.value })}
                     className={inputClass}
@@ -323,8 +324,8 @@ export default function NewTransactionPage() {
                   </select>
                 </div>
                 <div>
-                  <label className={labelClass}>Card Type</label>
-                  <select
+                  <label className={labelClass} htmlFor="newtransactionpage-f4">Card Type</label>
+                  <select id="newtransactionpage-f4"
                     value={form.card_type}
                     onChange={e => handleFieldChange({ card_type: e.target.value })}
                     className={inputClass}
@@ -337,8 +338,8 @@ export default function NewTransactionPage() {
               </div>
 
               <div>
-                <label className={labelClass}>Location</label>
-                <select
+                <label className={labelClass} htmlFor="newtransactionpage-f5">Location</label>
+                <select id="newtransactionpage-f5"
                   value={form.location}
                   onChange={e => handleFieldChange({ location: e.target.value })}
                   className={inputClass}
@@ -401,7 +402,7 @@ export default function NewTransactionPage() {
                       <p className="text-blue-300 font-medium text-sm">Step-Up Verification Required</p>
                       <p className="text-gray-400 text-xs mt-1">
                         This medium-risk transaction is held (status: <code>pending_step_up</code>) pending your own {stepUp.method.toUpperCase()} flow —
-                        FraudGuard doesn't run this itself. In place of a real customer completing that flow, simulate the outcome below.
+                        FraudGuard doesn't run this itself, and it never authorizes or moves a payment. In place of a real customer completing that flow, simulate the outcome below.
                       </p>
                       {stepUpError && <p className="text-red-400 text-xs mt-2">{stepUpError}</p>}
                       <div className="flex items-center gap-2 mt-3">
@@ -419,15 +420,42 @@ export default function NewTransactionPage() {
                         >
                           <XCircle size={13} /> Simulate: Customer Fails
                         </button>
+                        <button
+                          onClick={() => resolveStepUp('abandoned')}
+                          disabled={stepUpBusy}
+                          className="flex items-center gap-1 bg-gray-600 hover:bg-gray-700 disabled:opacity-50 text-white px-3 py-1.5 rounded-lg text-xs font-medium transition-colors"
+                        >
+                          Simulate: Customer Abandons
+                        </button>
                       </div>
                     </div>
                   </div>
                 </div>
               )}
 
-              {!stepUp && result.transaction.status === 'blocked' && (
+              {result.geo_velocity && result.geo_velocity.status === 'implausible' && (
+                <div className="mb-4 bg-amber-500/10 border border-amber-500/30 rounded-lg px-4 py-3 text-sm text-amber-200" role="note">
+                  Possible implausible travel: about {result.geo_velocity.distance_km} km from the previous transaction's location {result.geo_velocity.elapsed_minutes} minutes earlier
+                  (needs roughly {result.geo_velocity.min_travel_minutes} minutes even by air).
+                  {result.geo_velocity.mode === 'flag' ? ' This raised the transaction to at least medium risk.' : ' Recorded for review only; the risk level was not changed.'}
+                  {' '}Locations are city-level and can reflect a merchant or VPN, so this is a prompt to review, not proof.
+                </div>
+              )}
+              {result.verification && result.verification.applied_action === 'decline' && (
                 <div className="mb-4 bg-red-500/10 border border-red-500/30 rounded-lg px-4 py-3 text-sm text-red-300">
-                  Blocked — the step-up verification failed, so this transaction was never completed.
+                  Declined by the risk-based verification policy (v{result.verification.policy_version}). FraudGuard recorded this decision; your payment system is what refuses the payment.
+                </div>
+              )}
+              {result.verification && result.verification.mode === 'advisory' && result.verification.recommended_action !== 'approve' && (
+                <div className="mb-4 bg-blue-500/10 border border-blue-500/30 rounded-lg px-4 py-3 text-sm text-blue-300">
+                  Advisory only: the verification policy would have recommended <b>{result.verification.recommended_action}</b>. Nothing was held or blocked.
+                </div>
+              )}
+              {!stepUp && result.transaction.status === 'blocked' && result.verification?.applied_action !== 'decline' && (
+                <div className="mb-4 bg-red-500/10 border border-red-500/30 rounded-lg px-4 py-3 text-sm text-red-300">
+                  {result.challenge_status === 'abandoned'
+                    ? 'Blocked — the customer abandoned the step-up verification, so this transaction was never completed.'
+                    : 'Blocked — the step-up verification failed, so this transaction was never completed.'}
                 </div>
               )}
               {!stepUp && result.transaction.status === 'completed' && result.step_up?.required && (
@@ -450,7 +478,7 @@ export default function NewTransactionPage() {
                 </div>
                 <div className="bg-black/20 rounded-lg p-3 sm:p-4 text-center">
                   <p className="text-gray-400 text-xs mb-1">Amount</p>
-                  <p className="text-xl sm:text-2xl font-bold text-white">${Number(form.amount).toFixed(2)}</p>
+                  <p className="text-xl sm:text-2xl font-bold text-white">{formatCurrency(form.amount)}</p>
                 </div>
               </div>
 

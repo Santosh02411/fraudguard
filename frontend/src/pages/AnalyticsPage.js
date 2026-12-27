@@ -7,6 +7,9 @@ import {
 import { LoadingState, ErrorState } from '../components/ui/States';
 import { BarChart2 } from 'lucide-react';
 import PageHeading from '../components/ui/PageHeading';
+import { formatDay } from '../utils/format';
+import { formatCurrency } from '../utils/format';
+import ChartFrame from '../components/ui/ChartFrame';
 
 export default function AnalyticsPage() {
   const [transactions, setTransactions] = useState([]);
@@ -74,7 +77,7 @@ export default function AnalyticsPage() {
   // Daily transaction volume (last 7 days)
   const dailyMap = {};
   transactions.forEach(t => {
-    const day = new Date(t.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    const day = formatDay(t.created_at);
     if (!dailyMap[day]) dailyMap[day] = { day, total: 0, fraud: 0 };
     dailyMap[day].total++;
     if (t.is_fraud) dailyMap[day].fraud++;
@@ -97,6 +100,7 @@ export default function AnalyticsPage() {
             {/* Daily volume */}
             <div className="bg-[#111820] border border-white/10 rounded-xl p-6">
               <h2 className="text-lg font-semibold text-white mb-4">Transaction Volume by Day</h2>
+              <ChartFrame label="Transaction volume by day" summary={dailyData.length ? `Daily totals: ${dailyData.map((d) => `${d.day}: ${d.total} transactions, ${d.fraud} fraud`).join('; ')}.` : 'No data.'}>
               <ResponsiveContainer width="100%" height={250}>
                 <BarChart data={dailyData}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#ffffff10" />
@@ -107,35 +111,40 @@ export default function AnalyticsPage() {
                   <Bar dataKey="fraud" fill="#ef4444" name="Fraud" radius={[4,4,0,0]} />
                 </BarChart>
               </ResponsiveContainer>
+              </ChartFrame>
             </div>
 
             {/* Risk breakdown pie */}
             <div className="bg-[#111820] border border-white/10 rounded-xl p-6">
               <h2 className="text-lg font-semibold text-white mb-4">Risk Level Distribution</h2>
+              <ChartFrame label="Risk level distribution" summary={`Risk levels: ${pieData.map((d) => `${d.name} ${d.value}`).join(', ')}.`}>
               <ResponsiveContainer width="100%" height={250}>
                 <PieChart>
-                  <Pie data={pieData} cx="50%" cy="50%" outerRadius={90} dataKey="value" label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}>
+                  <Pie rootTabIndex={-1} data={pieData} cx="50%" cy="50%" outerRadius={90} dataKey="value" label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}>
                     {pieData.map((_, i) => <Cell key={i} fill={['#10b981','#f59e0b','#ef4444'][i]} />)}
                   </Pie>
                   <Tooltip contentStyle={{ backgroundColor: '#111820', border: '1px solid #ffffff20', color: '#fff' }} />
                 </PieChart>
               </ResponsiveContainer>
+              </ChartFrame>
             </div>
           </div>
 
           {/* Category breakdown */}
           <div className="bg-[#111820] border border-white/10 rounded-xl p-6">
             <h2 className="text-lg font-semibold text-white mb-4">Amount by Category</h2>
+            <ChartFrame label="Amount by category" summary={`Amount by category: ${categoryData.map((c) => `${c.category} ${formatCurrency(c.amount, { decimals: 0 })}`).join(', ')}.`}>
             <ResponsiveContainer width="100%" height={280}>
               <BarChart data={categoryData} layout="vertical">
                 <CartesianGrid strokeDasharray="3 3" stroke="#ffffff10" />
                 <XAxis type="number" tick={{ fill: '#9ca3af', fontSize: 12 }} />
                 <YAxis dataKey="category" type="category" tick={{ fill: '#9ca3af', fontSize: 12 }} width={90} />
                 <Tooltip contentStyle={{ backgroundColor: '#111820', border: '1px solid #ffffff20', color: '#fff' }}
-                  formatter={(v) => [`$${v.toLocaleString()}`, 'Amount']} />
+                  formatter={(v) => [formatCurrency(v, { decimals: 0 }), 'Amount']} />
                 <Bar dataKey="amount" fill="#38bdf8" radius={[0,4,4,0]} />
               </BarChart>
             </ResponsiveContainer>
+            </ChartFrame>
           </div>
         </div>
       )}

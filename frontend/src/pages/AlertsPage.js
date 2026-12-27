@@ -1,30 +1,43 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { api } from '../context/AuthContext';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { Link } from 'react-router-dom';
 import {
-  AlertTriangle, CheckCircle, XCircle, RefreshCw, ChevronLeft, ChevronRight,
+  AlertTriangle, CheckCircle, XCircle, RefreshCw,
   Wifi, WifiOff, UserPlus, UserMinus, Filter, X, Download, Square, CheckSquare, FileText,
-  Lightbulb, History,
+  Lightbulb, History, Briefcase, Clock, Lock,
 } from 'lucide-react';
 import { LoadingState, ErrorState, EmptyState } from '../components/ui/States';
 import { downloadBlobResponse } from '../utils/download';
 import PageHeading from '../components/ui/PageHeading';
 import DotBadge from '../components/ui/DotBadge';
+import CasePanel from '../components/alerts/CasePanel';
+import CaseMetrics from '../components/alerts/CaseMetrics';
+import CreateCaseButton from '../components/cases/CreateCaseButton';
+import { REASON_LABEL, SEVERITY_STYLE, errorCode } from '../components/alerts/caseConstants';
+import { formatDateTime, formatTime } from '../utils/format';
+import { useDialogs } from '../context/DialogContext';
+import { useNotifications } from '../context/NotificationContext';
+import Pagination from '../components/ui/Pagination';
+import { formatCurrency } from '../utils/format';
 
 const PAGE_SIZE = 20;
-const EMPTY_FILTERS = { status: '', riskLevel: '', merchant: '' };
+const EMPTY_FILTERS = { status: '', riskLevel: '', merchant: '', severity: '', overdue: '', sort: '' };
 
-const STATUS_LABEL = { open: 'Open', in_review: 'In Review', resolved: 'Resolved' };
+const STATUS_LABEL = { open: 'Open', in_review: 'In Review', escalated: 'Escalated', pending_info: 'Waiting for info', resolved: 'Resolved' };
 const STATUS_STYLE = {
   open: 'bg-red-500/15 text-red-400',
   in_review: 'bg-blue-500/15 text-blue-400',
+  escalated: 'bg-orange-500/15 text-orange-400',
+  pending_info: 'bg-yellow-500/15 text-yellow-400',
   resolved: 'bg-gray-500/15 text-gray-400',
 };
 const STATUS_DOT = {
   open: 'bg-red-400',
   in_review: 'bg-blue-400',
+  escalated: 'bg-orange-400',
+  pending_info: 'bg-yellow-400',
   resolved: 'bg-gray-400',
 };
 const VERDICT_LABEL = { confirmed_fraud: 'Confirmed Fraud', false_positive: 'False Positive' };
@@ -37,7 +50,9 @@ function StatusBadge({ status }) {
 
 export default function AlertsPage() {
   const { user } = useAuth();
-  const { socket, connected } = useSocket();
+  const { confirm } = useDialogs();
+  const notifications = useNotifications();
+  const { socket, connected, resyncToken } = useSocket();
   const [alerts, setAlerts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
@@ -51,6 +66,9 @@ export default function AlertsPage() {
   const [resolvingId, setResolvingId] = useState(null);
   const [note, setNote] = useState('');
   const [resolveError, setResolveError] = useState('');
+  const [openCaseId, setOpenCaseId] = useState(null);
+  const [resolveReason, setResolveReason] = useState('');
+  const [amounts, setAmounts] = useState({ loss: '', recovered: '', prevented: '' });
   const [busyId, setBusyId] = useState(null); // alert currently mid-request (resolve/assign)
 
   // Bulk actions (feature: bulk resolve) — a Set of selected alert ids,
@@ -85,6 +103,9 @@ export default function AlertsPage() {
   const [auditBusyId, setAuditBusyId] = useState(null);
   const [openAuditId, setOpenAuditId] = useState(null);
 
+  const alertsRef = useRef([]);
+  useEffect(() => { alertsRef.current = alerts; }, [alerts]);
+
   const loadAlerts = (targetPage = page, activeFilters = filters) => {
     setLoading(true);
     setError('');
@@ -93,6 +114,9 @@ export default function AlertsPage() {
     if (activeFilters.status) params.status = activeFilters.status;
     if (activeFilters.riskLevel) params.riskLevel = activeFilters.riskLevel;
     if (activeFilters.merchant) params.merchant = activeFilters.merchant;
+    if (activeFilters.severity) params.severity = activeFilters.severity;
+    if (activeFilters.overdue) params.overdue = 'true';
+    if (activeFilters.sort) params.sort = activeFilters.sort;
     api.get('/alerts', { params })
       .then(res => {
         setAlerts(res.data.alerts);
@@ -118,8 +142,17 @@ export default function AlertsPage() {
       }
     };
     socket.on('alert:new', onAlert);
-    return () => socket.off('alert:new', onAlert);
+    // Case events (claims, escalations, status...) are admin-only: refresh just that row.
+    const onCase = (evt) => {
+      if (!alertsRef.current.some(a => a.id === evt.alert_id)) return;
+      api.get(`/alerts/${evt.alert_id}`).then(r => setAlerts(prev => prev.map(a => (a.id === evt.alert_id ? { ...a, ...r.data.alert } : a)))).catch(() => {});
+    };
+    socket.on('alert:updated', onCase);
+    return () => { socket.off('alert:new', onAlert); socket.off('alert:updated', onCase); };
   }, [socket, page, filters]);
+
+  // The event log lost part of the history while we were offline: reload instead of trusting a partial replay.
+  useEffect(() => { if (resyncToken > 0) loadAlerts(page, filters); }, [resyncToken]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const applyFilters = (e) => {
     e.preventDefault();
@@ -134,6 +167,8 @@ export default function AlertsPage() {
   const startResolving = (id) => {
     setResolvingId(id);
     setNote('');
+    setResolveReason('');
+    setAmounts({ loss: '', recovered: '', prevented: '' });
     setResolveError('');
   };
 
@@ -141,11 +176,28 @@ export default function AlertsPage() {
     setBusyId(id);
     setResolveError('');
     try {
-      const { data } = await api.patch(`/alerts/${id}/resolve`, { verdict, note: note || undefined });
+      const current = alerts.find(a => a.id === id);
+      const body = { verdict, note: note || undefined, reason: resolveReason || undefined, version: current?.version };
+      if (user?.role === 'admin' && verdict === 'confirmed_fraud') {
+        for (const [k, key] of [['loss', 'loss_amount'], ['recovered', 'recovered_amount'], ['prevented', 'prevented_amount']]) {
+          if (amounts[k] !== '') body[key] = Number(amounts[k]);
+        }
+      }
+      const { data } = await api.patch(`/alerts/${id}/resolve`, body);
       setAlerts(prev => prev.map(a => (a.id === id ? data.alert : a)));
       setResolvingId(null);
     } catch (err) {
-      setResolveError(err.response?.data?.error || 'Failed to resolve alert');
+      const conflict = err.response?.status === 409 && ['VERSION_CONFLICT', 'ALERT_LOCKED'].includes(errorCode(err));
+      if (conflict) {
+        // Another investigator changed this alert first: show their version, keep nothing silently overwritten.
+        const latest = err.response.data.details.current;
+        if (latest) setAlerts(prev => prev.map(a => (a.id === id ? latest : a)));
+        setResolveError(errorCode(err) === 'ALERT_LOCKED'
+          ? err.response.data.error
+          : 'Someone else just updated this alert, so your change was not applied. Review the latest state and resolve again if it is still needed.');
+      } else {
+        setResolveError(err.response?.data?.error || 'Failed to resolve alert');
+      }
     } finally {
       setBusyId(null);
     }
@@ -155,10 +207,16 @@ export default function AlertsPage() {
     setBusyId(alertItem.id);
     try {
       const assigneeId = alertItem.assigned_to === user.id ? null : user.id;
-      const { data } = await api.patch(`/alerts/${alertItem.id}/assign`, { assigneeId });
+      const { data } = await api.patch(`/alerts/${alertItem.id}/assign`, { assigneeId, version: alertItem.version });
       setAlerts(prev => prev.map(a => (a.id === alertItem.id ? data.alert : a)));
     } catch (err) {
-      setError(err.response?.data?.error || 'Failed to update assignment');
+      if (err.response?.status === 409 && err.response?.data?.details?.code === 'VERSION_CONFLICT') {
+        const latest = err.response.data.details.current;
+        if (latest) setAlerts(prev => prev.map(a => (a.id === alertItem.id ? latest : a)));
+        setError('Someone else just updated this alert; showing the latest state.');
+      } else {
+        setError(err.response?.data?.error || 'Failed to update assignment');
+      }
     } finally {
       setBusyId(null);
     }
@@ -182,12 +240,27 @@ export default function AlertsPage() {
   };
 
   const bulkResolve = async (verdict) => {
+    const n = selectedIds.size;
+    const ok = await confirm({
+      title: `Resolve ${n} alert${n === 1 ? '' : 's'} as ${verdict === 'confirmed_fraud' ? 'confirmed fraud' : 'false positive'}?`,
+      body: verdict === 'confirmed_fraud'
+        ? 'Confirmed fraud also blacklists the devices and IPs involved. You can reopen alerts individually afterwards.'
+        : 'False positives clear the alerts and stop the devices and IPs involved being treated as fraud.',
+      confirmLabel: 'Resolve', danger: verdict === 'confirmed_fraud',
+    });
+    if (!ok) return;
     setBulkError('');
     setBulkBusy(true);
     try {
-      await api.patch('/alerts/bulk-resolve', { alertIds: [...selectedIds], verdict, note: bulkNote || undefined });
+      const { data } = await api.patch('/alerts/bulk-resolve', { alertIds: [...selectedIds], verdict, note: bulkNote || undefined });
       setBulkNote('');
       loadAlerts(page); // also clears selection
+      // Say exactly what happened to each selected alert; "done" alone hides skipped ones.
+      const parts = [`${data.resolvedCount ?? 0} resolved`];
+      if (data.alreadyResolvedCount) parts.push(`${data.alreadyResolvedCount} already resolved`);
+      if (data.lockedCount) parts.push(`${data.lockedCount} skipped (another investigator is working on them)`);
+      notifications.notify({ kind: data.lockedCount ? 'warning' : 'success', message: `Bulk resolve: ${parts.join(', ')}.` });
+      if (data.lockedCount) setBulkError(`${data.lockedCount} case(s) were skipped because another investigator is working on them.`);
     } catch (err) {
       setBulkError(err.response?.data?.error || 'Failed to resolve the selected alerts');
     } finally {
@@ -202,6 +275,8 @@ export default function AlertsPage() {
       if (filters.status) params.status = filters.status;
       if (filters.riskLevel) params.riskLevel = filters.riskLevel;
       if (filters.merchant) params.merchant = filters.merchant;
+      if (filters.severity) params.severity = filters.severity;
+      if (filters.overdue) params.overdue = 'true';
       const res = await api.get('/alerts/export', { params, responseType: 'blob' });
       downloadBlobResponse(res, 'alerts.csv');
     } catch (err) {
@@ -276,7 +351,7 @@ export default function AlertsPage() {
         <div>
           <PageHeading icon={AlertTriangle} title="Fraud Alerts" subtitle="View and manage suspicious transaction alerts" />
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           <div className={`flex items-center gap-2 text-sm ${connected ? 'text-green-400' : 'text-gray-500'}`}>
             {connected ? <Wifi size={16} /> : <WifiOff size={16} />}
             {connected ? 'Live' : 'Offline'}
@@ -305,11 +380,13 @@ export default function AlertsPage() {
         </div>
       </div>
 
+      {user?.role === 'admin' && <CaseMetrics />}
+
       {showFilters && (
         <form onSubmit={applyFilters} className="bg-[#111820] border border-white/10 rounded-xl p-4 sm:p-5 mb-4 flex flex-wrap items-end gap-3">
           <div>
-            <label className="block text-xs text-gray-400 mb-1">Status</label>
-            <select
+            <label className="block text-xs text-gray-400 mb-1" htmlFor="alertspage-f1">Status</label>
+            <select id="alertspage-f1"
               value={filters.status}
               onChange={e => setFilters(f => ({ ...f, status: e.target.value }))}
               className="bg-[#0a0f14] border border-white/20 rounded-lg px-3 py-2 text-sm text-white"
@@ -317,12 +394,14 @@ export default function AlertsPage() {
               <option value="">All</option>
               <option value="open">Open</option>
               <option value="in_review">In Review</option>
+              <option value="escalated">Escalated</option>
+              <option value="pending_info">Waiting for info</option>
               <option value="resolved">Resolved</option>
             </select>
           </div>
           <div>
-            <label className="block text-xs text-gray-400 mb-1">Risk Level</label>
-            <select
+            <label className="block text-xs text-gray-400 mb-1" htmlFor="alertspage-f2">Risk Level</label>
+            <select id="alertspage-f2"
               value={filters.riskLevel}
               onChange={e => setFilters(f => ({ ...f, riskLevel: e.target.value }))}
               className="bg-[#0a0f14] border border-white/20 rounded-lg px-3 py-2 text-sm text-white"
@@ -332,9 +411,21 @@ export default function AlertsPage() {
               <option value="high">High</option>
             </select>
           </div>
+          <div>
+            <label className="block text-xs text-gray-400 mb-1" htmlFor="f-severity">Severity</label>
+            <select id="f-severity" value={filters.severity} onChange={e => setFilters(f => ({ ...f, severity: e.target.value }))} className="bg-[#0a0f14] border border-white/20 rounded-lg px-3 py-2 text-sm text-white">
+              <option value="">All</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
+            </select>
+          </div>
+          <label className="flex items-center gap-2 text-sm text-gray-300 pb-2">
+            <input type="checkbox" checked={filters.overdue === 'true'} onChange={e => setFilters(f => ({ ...f, overdue: e.target.checked ? 'true' : '' }))} /> Overdue only
+          </label>
+          <label className="flex items-center gap-2 text-sm text-gray-300 pb-2">
+            <input type="checkbox" checked={filters.sort === 'priority'} onChange={e => setFilters(f => ({ ...f, sort: e.target.checked ? 'priority' : '' }))} /> Work queue order (nearest deadline first)
+          </label>
           <div className="flex-1 min-w-[160px]">
-            <label className="block text-xs text-gray-400 mb-1">Merchant</label>
-            <input
+            <label className="block text-xs text-gray-400 mb-1" htmlFor="alertspage-f3">Merchant</label>
+            <input id="alertspage-f3"
               type="text"
               value={filters.merchant}
               onChange={e => setFilters(f => ({ ...f, merchant: e.target.value }))}
@@ -396,6 +487,7 @@ export default function AlertsPage() {
               >
                 <CheckCircle size={14} /> Mark False Positive
               </button>
+              {user?.role === 'admin' && <CreateCaseButton alertIds={[...selectedIds]} label="Create case" />}
               <button
                 onClick={() => setSelectedIds(new Set())}
                 className="text-gray-400 hover:text-white text-sm px-2 py-1.5 transition-colors"
@@ -441,6 +533,20 @@ export default function AlertsPage() {
                           {alertItem.risk_level} risk
                         </span>
                         <StatusBadge status={alertItem.status} />
+                        {alertItem.severity && alertItem.status !== 'resolved' && (
+                          <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${SEVERITY_STYLE[alertItem.severity] || ''}`}>{alertItem.severity}</span>
+                        )}
+                        {alertItem.overdue && (
+                          <span className="flex items-center gap-1 text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full bg-red-500/20 text-red-300"><Clock size={10} /> Overdue</span>
+                        )}
+                        {alertItem.escalation_level > 0 && alertItem.status !== 'resolved' && (
+                          <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full bg-orange-500/20 text-orange-300">Escalation L{alertItem.escalation_level}</span>
+                        )}
+                        {alertItem.claim && (
+                          <span className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-yellow-500/15 text-yellow-300" title={`Lease until ${formatTime(alertItem.claim.expires_at)}`}>
+                            <Lock size={10} /> {alertItem.claim.user_id === user?.id ? 'You are working this' : `${alertItem.claim.username} is working this`}
+                          </span>
+                        )}
                         {alertItem.verdict && (
                           <span className={`text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full ${
                             alertItem.verdict === 'confirmed_fraud' ? 'bg-red-500/15 text-red-400' : 'bg-green-500/15 text-green-400'
@@ -457,15 +563,15 @@ export default function AlertsPage() {
                       {alertItem.resolution_note && (
                         <p className="text-gray-400 text-xs mt-1 italic">"{alertItem.resolution_note}"</p>
                       )}
-                      <p className="text-gray-500 text-xs mt-1">{new Date(alertItem.created_at).toLocaleString()}</p>
+                      <p className="text-gray-500 text-xs mt-1">{formatDateTime(alertItem.created_at)}</p>
                     </div>
                   </div>
-                  <div className="flex items-center gap-3 shrink-0 pl-14 sm:pl-0">
+                  <div className="flex flex-wrap items-center gap-3 min-w-0 sm:shrink-0 pl-14 sm:pl-0">
                     <Link to={`/transactions/${alertItem.transaction_id}`} className="text-right hover:underline transition-colors">
-                      <span className="text-white font-semibold tabular-nums block">${Number(alertItem.amount).toFixed(2)}</span>
+                      <span className="text-white font-semibold tabular-nums block">{formatCurrency(alertItem.amount)}</span>
                       <span className="text-gray-400 text-xs">{alertItem.merchant}</span>
                     </Link>
-                    <div className="flex items-center gap-2 relative">
+                    <div className="flex flex-wrap items-center gap-2 relative">
                       <button
                         onClick={() => toggleExplanation(alertItem.id)}
                         disabled={explainBusyId === alertItem.id}
@@ -476,6 +582,16 @@ export default function AlertsPage() {
                       >
                         <Lightbulb size={14} />
                       </button>
+                      {user?.role === 'admin' && (
+                        <button
+                          onClick={() => setOpenCaseId(openCaseId === alertItem.id ? null : alertItem.id)}
+                          title="Open the case workspace"
+                          aria-label="Open case workspace"
+                          className={`p-2 rounded-lg transition-colors ${openCaseId === alertItem.id ? 'bg-purple-600 text-white' : 'bg-white/5 hover:bg-white/10 text-gray-300'}`}
+                        >
+                          <Briefcase size={14} />
+                        </button>
+                      )}
                       {user?.role === 'admin' && (
                         <button
                           onClick={() => toggleAuditTrail(alertItem.id)}
@@ -540,6 +656,14 @@ export default function AlertsPage() {
                   </div>
                 </div>
 
+                {user?.role === 'admin' && openCaseId === alertItem.id && (
+                  <CasePanel
+                    alert={alertItem}
+                    user={user}
+                    onAlertChange={(a) => setAlerts(prev => prev.map(x => (x.id === a.id ? { ...x, ...a } : x)))}
+                  />
+                )}
+
                 {openExplanationId === alertItem.id && (
                   <div className="mt-4 ml-0 sm:ml-14 bg-blue-500/10 border border-blue-500/20 rounded-lg p-4 flex items-start gap-2">
                     <Lightbulb size={14} className="text-blue-400 shrink-0 mt-0.5" />
@@ -565,7 +689,7 @@ export default function AlertsPage() {
                           <li key={log.id} className="text-xs text-gray-400 flex flex-wrap items-baseline gap-x-2">
                             <span className="text-gray-300 font-mono">{log.action}</span>
                             <span>by {log.username || 'unknown'}</span>
-                            <span className="text-gray-600">— {new Date(log.created_at).toLocaleString()}</span>
+                            <span className="text-gray-600">— {formatDateTime(log.created_at)}</span>
                             <span className={log.outcome === 'success' ? 'text-green-400' : log.outcome === 'denied' ? 'text-red-400' : 'text-yellow-400'}>
                               {log.outcome}
                             </span>
@@ -578,8 +702,28 @@ export default function AlertsPage() {
 
                 {resolvingId === alertItem.id && (
                   <div className="mt-4 ml-0 sm:ml-14 bg-black/20 rounded-lg p-4">
-                    <label className="block text-xs text-gray-400 mb-1">Resolution note (optional)</label>
-                    <textarea
+                    <label className="block text-xs text-gray-400 mb-1" htmlFor={`reason-${alertItem.id}`}>Resolution reason (required)</label>
+                    <select
+                      id={`reason-${alertItem.id}`}
+                      value={resolveReason}
+                      onChange={e => setResolveReason(e.target.value)}
+                      className="w-full bg-[#0a0f14] border border-white/20 rounded-lg px-3 py-2 text-sm text-white mb-3"
+                    >
+                      <option value="">Choose a reason…</option>
+                      {Object.entries(REASON_LABEL).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+                    </select>
+                    {user?.role === 'admin' && (
+                      <div className="flex flex-wrap gap-3 mb-3">
+                        {[['loss', 'Loss'], ['recovered', 'Recovered'], ['prevented', 'Prevented']].map(([k, label]) => (
+                          <label key={k} className="text-xs text-gray-400">{label} $ (confirmed fraud only)
+                            <input type="number" min="0" step="0.01" aria-label={`${label} amount`} value={amounts[k]} onChange={e => setAmounts(a => ({ ...a, [k]: e.target.value }))}
+                              className="block mt-1 w-28 bg-[#0a0f14] border border-white/20 rounded-lg px-2 py-1 text-sm text-white" />
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                    <label className="block text-xs text-gray-400 mb-1" htmlFor="alertspage-f4">Resolution note (optional)</label>
+                    <textarea id="alertspage-f4"
                       value={note}
                       onChange={e => setNote(e.target.value)}
                       rows={2}
@@ -591,14 +735,14 @@ export default function AlertsPage() {
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         onClick={() => submitResolve(alertItem.id, 'confirmed_fraud')}
-                        disabled={busyId === alertItem.id}
+                        disabled={busyId === alertItem.id || !resolveReason}
                         className="flex items-center gap-1 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white px-3 py-1.5 rounded-lg text-sm transition-colors"
                       >
                         <XCircle size={14} /> Confirm Fraud
                       </button>
                       <button
                         onClick={() => submitResolve(alertItem.id, 'false_positive')}
-                        disabled={busyId === alertItem.id}
+                        disabled={busyId === alertItem.id || !resolveReason}
                         className="flex items-center gap-1 bg-green-600 hover:bg-green-700 disabled:opacity-50 text-white px-3 py-1.5 rounded-lg text-sm transition-colors"
                       >
                         <CheckCircle size={14} /> Mark False Positive
@@ -617,29 +761,7 @@ export default function AlertsPage() {
           </div>
         )}
 
-        {pageInfo && pageInfo.total_pages > 1 && (
-          <div className="flex items-center justify-between px-6 py-4 border-t border-white/10">
-            <span className="text-xs text-gray-500">
-              Page {pageInfo.page} of {pageInfo.total_pages} &middot; {pageInfo.total} total alerts
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => loadAlerts(page - 1)}
-                disabled={!pageInfo.has_prev || loading}
-                className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-sm text-gray-300 bg-white/5 hover:bg-white/10 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                <ChevronLeft size={14} /> Prev
-              </button>
-              <button
-                onClick={() => loadAlerts(page + 1)}
-                disabled={!pageInfo.has_next || loading}
-                className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-sm text-gray-300 bg-white/5 hover:bg-white/10 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                Next <ChevronRight size={14} />
-              </button>
-            </div>
-          </div>
-        )}
+        <Pagination pagination={pageInfo} onPageChange={loadAlerts} busy={loading} label="alerts" />
       </div>
     </div>
   );

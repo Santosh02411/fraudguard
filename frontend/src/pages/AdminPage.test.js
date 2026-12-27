@@ -81,6 +81,9 @@ describe('AdminPage — overview', () => {
 });
 
 describe('AdminPage — Fraud Rules tab', () => {
+  // destructive actions now ask first; outside a DialogProvider that falls back to window.confirm
+  beforeEach(() => { jest.spyOn(window, 'confirm').mockReturnValue(true); });
+  afterEach(() => { window.confirm.mockRestore?.(); });
   test('lists existing rules and lets an admin create a new one', async () => {
     mockGet.mockImplementation(baseGetImpl());
     mockPost.mockResolvedValue({ data: { rule: makeRule({ id: 2, rule_type: 'blacklist_ip', value: '203.0.113.9', reason: 'Testing farm' }) } });

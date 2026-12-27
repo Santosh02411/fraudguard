@@ -148,8 +148,8 @@ export default function LoginPage() {
             <div className="bg-[#111820] border border-white/10 rounded-2xl p-8 shadow-[0_1px_0_rgba(255,255,255,0.04)_inset]">
               <form onSubmit={handleMfaSubmit} className="space-y-4">
                 <div>
-                  <label className={labelClass}>Authentication code</label>
-                  <input
+                  <label className={labelClass} htmlFor="loginpage-f1">Authentication code</label>
+                  <input id="loginpage-f1"
                     type="text"
                     inputMode="numeric"
                     value={mfaCode}
@@ -237,8 +237,8 @@ export default function LoginPage() {
               <form onSubmit={handleSubmit} className="space-y-4">
                 {mode !== 'forgot' && (
                   <div>
-                    <label className={labelClass}>Username</label>
-                    <input
+                    <label className={labelClass} htmlFor="loginpage-f2">Username</label>
+                    <input id="loginpage-f2"
                       type="text"
                       value={form.username}
                       onChange={e => setForm({ ...form, username: e.target.value })}
@@ -251,8 +251,8 @@ export default function LoginPage() {
 
                 {(mode === 'register' || mode === 'forgot') && (
                   <div>
-                    <label className={labelClass}>Email</label>
-                    <input
+                    <label className={labelClass} htmlFor="loginpage-f3">Email</label>
+                    <input id="loginpage-f3"
                       type="email"
                       value={form.email}
                       onChange={e => setForm({ ...form, email: e.target.value })}
@@ -266,7 +266,7 @@ export default function LoginPage() {
                 {mode !== 'forgot' && (
                   <div>
                     <div className="flex items-center justify-between">
-                      <label className={labelClass}>Password</label>
+                      <label className={labelClass} htmlFor="login-password">Password</label>
                       {mode === 'login' && (
                         <button
                           type="button"
@@ -278,6 +278,7 @@ export default function LoginPage() {
                       )}
                     </div>
                     <input
+                      id="login-password"
                       type="password"
                       value={form.password}
                       onChange={e => setForm({ ...form, password: e.target.value })}

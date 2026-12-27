@@ -65,7 +65,7 @@ describe('AlertsPage', () => {
 
     expect(await screen.findByText(/High risk transaction detected/)).toBeInTheDocument();
     expect(screen.getByText('Some Shop')).toBeInTheDocument();
-    expect(screen.getByText('$5000.00')).toBeInTheDocument();
+    expect(screen.getByText('$5,000.00')).toBeInTheDocument();
   });
 
   test('shows the empty state when there are no alerts', async () => {
@@ -96,10 +96,11 @@ describe('AlertsPage', () => {
 
     // Opens the inline verdict form rather than resolving immediately.
     fireEvent.click(screen.getByRole('button', { name: /^resolve$/i }));
+    fireEvent.change(screen.getByLabelText(/resolution reason/i), { target: { value: 'stolen_card' } });
     fireEvent.change(screen.getByPlaceholderText(/why are you resolving/i), { target: { value: 'Cardholder confirmed theft.' } });
     fireEvent.click(screen.getByRole('button', { name: /confirm fraud/i }));
 
-    await waitFor(() => expect(mockPatch).toHaveBeenCalledWith('/alerts/42/resolve', { verdict: 'confirmed_fraud', note: 'Cardholder confirmed theft.' }));
+    await waitFor(() => expect(mockPatch).toHaveBeenCalledWith('/alerts/42/resolve', { verdict: 'confirmed_fraud', note: 'Cardholder confirmed theft.', reason: 'stolen_card', version: undefined }));
     expect(await screen.findByText('Confirmed Fraud')).toBeInTheDocument();
     expect(screen.getByText('Resolved')).toBeInTheDocument();
     expect(screen.getByText(/Cardholder confirmed theft/)).toBeInTheDocument();
@@ -121,9 +122,11 @@ describe('AlertsPage', () => {
     renderPage();
     await screen.findByText(/High risk transaction detected/);
     fireEvent.click(screen.getByRole('button', { name: /^resolve$/i }));
+    expect(screen.getByRole('button', { name: /mark false positive/i })).toBeDisabled(); // a reason is required
+    fireEvent.change(screen.getByLabelText(/resolution reason/i), { target: { value: 'stolen_card' } });
     fireEvent.click(screen.getByRole('button', { name: /mark false positive/i }));
 
-    await waitFor(() => expect(mockPatch).toHaveBeenCalledWith('/alerts/43/resolve', { verdict: 'false_positive', note: undefined }));
+    await waitFor(() => expect(mockPatch).toHaveBeenCalledWith('/alerts/43/resolve', { verdict: 'false_positive', note: undefined, reason: 'stolen_card', version: undefined }));
     expect(await screen.findByText('False Positive')).toBeInTheDocument();
   });
 
@@ -183,6 +186,7 @@ describe('AlertsPage', () => {
     renderPage();
     await screen.findByText(/High risk transaction detected/);
     fireEvent.click(screen.getByRole('button', { name: /^resolve$/i }));
+    fireEvent.change(screen.getByLabelText(/resolution reason/i), { target: { value: 'other' } });
     fireEvent.click(screen.getByRole('button', { name: /confirm fraud/i }));
 
     expect(await screen.findByText('Not authorized')).toBeInTheDocument();
@@ -193,6 +197,9 @@ describe('AlertsPage', () => {
 });
 
 describe('AlertsPage — bulk actions', () => {
+  // destructive actions now ask first; outside a DialogProvider that falls back to window.confirm
+  beforeEach(() => { jest.spyOn(window, 'confirm').mockReturnValue(true); });
+  afterEach(() => { window.confirm.mockRestore?.(); });
   function twoOpenAlerts() {
     return {
       data: {
@@ -228,6 +235,25 @@ describe('AlertsPage — bulk actions', () => {
 
     fireEvent.click(screen.getByText(/select all on this page/i));
     expect(screen.queryByText(/selected/i)).not.toBeInTheDocument();
+  });
+
+  test('bulk resolve asks first, and the summary says what happened to every selected alert', async () => {
+    const confirmSpy = window.confirm;
+    mockGet.mockResolvedValueOnce(twoOpenAlerts());
+    mockPatch.mockResolvedValue({ data: { resolvedCount: 1, alreadyResolvedCount: 0, lockedCount: 1, lockedIds: [2], alertIds: [1, 2] } });
+    renderPage();
+    await screen.findByText('First Shop');
+    fireEvent.click(screen.getByText(/select all on this page/i));
+    await screen.findByText('2 selected');
+    window.confirm.mockReturnValueOnce(false);
+    fireEvent.click(screen.getByRole('button', { name: /confirm fraud/i }));
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
+    expect(mockPatch).not.toHaveBeenCalled();
+    expect(window.confirm.mock.calls[0][0]).toMatch(/Resolve 2 alerts as confirmed fraud/);
+    mockGet.mockResolvedValueOnce(twoOpenAlerts());
+    fireEvent.click(screen.getByRole('button', { name: /confirm fraud/i }));
+    await waitFor(() => expect(mockPatch).toHaveBeenCalled());
+    expect(await screen.findByText(/1 case\(s\) were skipped/)).toBeInTheDocument();
   });
 
   test('bulk-confirming fraud calls the bulk-resolve endpoint with the selected ids, verdict, and note, then reloads', async () => {
@@ -372,5 +398,37 @@ describe('AlertsPage — CSV export', () => {
     fireEvent.click(screen.getAllByTitle("View this alert's audit trail")[0]);
     expect(await screen.findByText('alerts.resolve')).toBeInTheDocument();
     expect(screen.getByText(/by admin/)).toBeInTheDocument();
+  });
+});
+
+describe('AlertsPage — case workflow', () => {
+  const pageOf = (alerts) => ({ data: { alerts, pagination: { page: 1, limit: 20, total: alerts.length, total_pages: 1, has_next: false, has_prev: false } } });
+
+  test('badges show severity, overdue, escalation and who is working a case', async () => {
+    mockUser = { id: 9, username: 'admin_user', role: 'admin' };
+    mockGet.mockImplementation((url) => Promise.resolve(url === '/alerts/metrics' ? { data: {} } : pageOf([makeAlert({
+      id: 5, severity: 'critical', overdue: true, escalation_level: 2, status: 'escalated',
+      claim: { user_id: 3, username: 'dana', expires_at: '2026-10-25T10:00:00Z' },
+    })])));
+    renderPage();
+    expect(await screen.findByText('critical')).toBeInTheDocument();
+    expect(screen.getByText(/overdue/i)).toBeInTheDocument();
+    expect(screen.getByText('Escalation L2')).toBeInTheDocument();
+    expect(screen.getByText('dana is working this')).toBeInTheDocument();
+    expect(screen.getByText('Escalated')).toBeInTheDocument();
+  });
+
+  test('resolving a case another investigator holds shows who, and refreshes the row', async () => {
+    mockUser = { id: 9, username: 'admin_user', role: 'admin' };
+    const held = makeAlert({ id: 6, version: 1 });
+    mockGet.mockImplementation((url) => Promise.resolve(url === '/alerts/metrics' ? { data: {} } : pageOf([held])));
+    mockPatch.mockRejectedValue({ response: { status: 409, data: { error: 'This case is being worked by dana until 10:00.', details: { code: 'ALERT_LOCKED', current: { ...held, claim: { user_id: 3, username: 'dana', expires_at: '2026-10-25T10:00:00Z' } } } } } });
+    renderPage();
+    await screen.findByText(/High risk transaction detected/);
+    fireEvent.click(screen.getByRole('button', { name: /^resolve$/i }));
+    fireEvent.change(screen.getByLabelText(/resolution reason/i), { target: { value: 'other' } });
+    fireEvent.click(screen.getByRole('button', { name: /mark false positive/i }));
+    expect(await screen.findByText(/being worked by dana/)).toBeInTheDocument();
+    expect(screen.getByText('dana is working this')).toBeInTheDocument();
   });
 });

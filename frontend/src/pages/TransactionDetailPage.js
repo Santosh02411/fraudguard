@@ -1,9 +1,12 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { api } from '../context/AuthContext';
+import { api, useAuth } from '../context/AuthContext';
+import DecisionHistoryPanel from '../components/admin/DecisionHistoryPanel';
 import FraudScoreExplanation from '../components/FraudScoreExplanation';
 import { ArrowLeft, CheckCircle, AlertTriangle, XCircle, Scale, ShieldQuestion } from 'lucide-react';
 import { LoadingState, ErrorState } from '../components/ui/States';
+import { formatDateTime } from '../utils/format';
+import { formatCurrency } from '../utils/format';
 
 const RISK_STYLE = {
   low: { icon: CheckCircle, color: 'text-green-400', bg: 'bg-green-500/10 border-green-500/40' },
@@ -31,6 +34,7 @@ const DISPUTE_STATUS_STYLE = {
  * reachable after the moment it was created, not just in the Simulator.
  */
 export default function TransactionDetailPage() {
+  const { user } = useAuth();
   const { id } = useParams();
   const [txn, setTxn] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -152,14 +156,14 @@ export default function TransactionDetailPage() {
           <RiskIcon size={32} className={`${risk.color} shrink-0`} />
           <div className="min-w-0">
             <h1 className="text-xl sm:text-2xl font-bold text-white">{txn.merchant}</h1>
-            <p className="text-gray-400 text-sm">Transaction #{txn.id} &middot; {new Date(txn.created_at).toLocaleString()}</p>
+            <p className="text-gray-400 text-sm">Transaction #{txn.id} &middot; {formatDateTime(txn.created_at)}</p>
           </div>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 mb-6">
           <div className="bg-black/20 rounded-lg p-3 sm:p-4 text-center">
             <p className="text-gray-400 text-xs mb-1">Amount</p>
-            <p className="text-lg sm:text-xl font-bold text-white">${Number(txn.amount).toFixed(2)}</p>
+            <p className="text-lg sm:text-xl font-bold text-white">{formatCurrency(txn.amount)}</p>
           </div>
           <div className="bg-black/20 rounded-lg p-3 sm:p-4 text-center">
             <p className="text-gray-400 text-xs mb-1">Fraud Score</p>
@@ -189,6 +193,13 @@ export default function TransactionDetailPage() {
         <div className="mb-6">
           <FraudScoreExplanation analysis={analysis} />
         </div>
+
+        {user?.role === 'admin' && (
+          <p className="mb-4 text-sm">
+            <Link className="text-cyan-300 hover:underline" to={`/relationships?transactionId=${txn.id}`}>Explore related accounts, devices and IPs →</Link>
+          </p>
+        )}
+        {user?.role === 'admin' && <DecisionHistoryPanel transactionId={txn.id} />}
 
         {txn.fraud_reasons?.length > 0 ? (
           <div>
@@ -265,7 +276,7 @@ export default function TransactionDetailPage() {
               <span className={`text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full ${DISPUTE_STATUS_STYLE[dispute.status]}`}>
                 {DISPUTE_STATUS_LABEL[dispute.status]}
               </span>
-              <span className="text-gray-400 text-xs">${Number(dispute.amount_disputed).toFixed(2)} disputed</span>
+              <span className="text-gray-400 text-xs">{formatCurrency(dispute.amount_disputed)} disputed</span>
             </div>
             {dispute.reason && <p className="text-gray-300 text-sm mb-1">{dispute.reason}</p>}
             {dispute.resolution_note && <p className="text-gray-400 text-xs italic mb-1">&ldquo;{dispute.resolution_note}&rdquo;</p>}
@@ -273,8 +284,8 @@ export default function TransactionDetailPage() {
           </div>
         ) : showDisputeForm ? (
           <form onSubmit={submitDispute} className="mt-3">
-            <label className="block text-xs text-gray-400 mb-1">Why are you disputing this charge?</label>
-            <textarea
+            <label className="block text-xs text-gray-400 mb-1" htmlFor="transactiondetailpage-f1">Why are you disputing this charge?</label>
+            <textarea id="transactiondetailpage-f1"
               value={disputeReason}
               onChange={e => setDisputeReason(e.target.value)}
               required
@@ -284,10 +295,10 @@ export default function TransactionDetailPage() {
               placeholder="I don't recognize this charge / item never arrived / billed twice, etc."
               className="w-full bg-[#0a0f14] border border-white/20 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-purple-500 mb-3"
             />
-            <label className="block text-xs text-gray-400 mb-1">
-              Amount to dispute <span className="text-gray-600">(optional — defaults to the full ${Number(txn.amount).toFixed(2)})</span>
+            <label className="block text-xs text-gray-400 mb-1" htmlFor="transactiondetailpage-f2">
+              Amount to dispute <span className="text-gray-600">(optional — defaults to the full {formatCurrency(txn.amount)})</span>
             </label>
-            <input
+            <input id="transactiondetailpage-f2"
               type="number"
               step="0.01"
               min="0.01"

@@ -8,6 +8,7 @@ const mockPost = jest.fn();
 
 jest.mock('../context/AuthContext', () => ({
   api: { get: (...args) => mockGet(...args), post: (...args) => mockPost(...args) },
+  useAuth: () => ({ user: { id: 1, role: 'user' } }),
 }));
 
 function renderPage(id = '501') {

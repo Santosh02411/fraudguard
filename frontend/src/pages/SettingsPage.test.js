@@ -96,3 +96,34 @@ describe('SettingsPage — webhook event subscriptions', () => {
     }));
   });
 });
+
+describe('SettingsPage — failure handling and destructive actions', () => {
+  test('a failed API-key/webhook load shows an actionable error, and Retry reloads it', async () => {
+    let fail = true;
+    mockGet.mockImplementation((url) => {
+      if (fail && (url === '/api-keys' || url === '/webhooks')) return Promise.reject({ friendly: { message: 'The service is temporarily unavailable.' } });
+      return baseGetImpl({ webhooks: [makeWebhook()] })(url);
+    });
+    render(<MemoryRouter><SettingsPage /></MemoryRouter>);
+    const alerts = await screen.findAllByText('The service is temporarily unavailable.');
+    expect(alerts.length).toBe(2);
+    fail = false;
+    fireEvent.click(screen.getAllByRole('button', { name: /retry/i })[1]);
+    expect(await screen.findByText('https://example.com/hook')).toBeInTheDocument();
+  });
+
+  test('deleting a webhook asks first; cancelling sends nothing', async () => {
+    mockGet.mockImplementation(baseGetImpl({ webhooks: [makeWebhook()] }));
+    mockDelete.mockResolvedValue({ data: {} });
+    const confirmSpy = jest.spyOn(window, 'confirm').mockReturnValue(false);
+    render(<MemoryRouter><SettingsPage /></MemoryRouter>);
+    await screen.findByText('https://example.com/hook');
+    fireEvent.click(screen.getByTitle('Delete'));
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalled());
+    expect(mockDelete).not.toHaveBeenCalled();
+    confirmSpy.mockReturnValue(true);
+    fireEvent.click(screen.getByTitle('Delete'));
+    await waitFor(() => expect(mockDelete).toHaveBeenCalledWith('/webhooks/1'));
+    confirmSpy.mockRestore();
+  });
+});

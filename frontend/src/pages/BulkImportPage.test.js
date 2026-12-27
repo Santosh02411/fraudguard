@@ -99,7 +99,7 @@ describe('BulkImportPage — submission', () => {
     expect(await screen.findByText('Results')).toBeInTheDocument();
     expect(screen.getAllByText('2')[0]).toBeInTheDocument(); // completed count
     expect(screen.getByText(/Starbucks — \$50\.00/)).toBeInTheDocument();
-    expect(screen.getByText(/Some Shop — \$5000\.00/)).toBeInTheDocument();
+    expect(screen.getByText(/Some Shop — \$5,000\.00/)).toBeInTheDocument();
     expect(screen.getByText('high risk')).toBeInTheDocument();
   });
 

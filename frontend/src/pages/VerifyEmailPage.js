@@ -80,8 +80,8 @@ export default function VerifyEmailPage() {
               )}
               <form onSubmit={handleManualSubmit} className="space-y-4">
                 <div>
-                  <label className="block text-sm text-gray-300 mb-1">Verification token</label>
-                  <input
+                  <label className="block text-sm text-gray-300 mb-1" htmlFor="verifyemailpage-f1">Verification token</label>
+                  <input id="verifyemailpage-f1"
                     type="text"
                     value={manualToken}
                     onChange={e => setManualToken(e.target.value)}

@@ -6,6 +6,8 @@ import { Link } from 'react-router-dom';
 import { DollarSign, AlertTriangle, Activity, TrendingUp, CheckCircle, XCircle } from 'lucide-react';
 import { LoadingState, ErrorState, EmptyState } from '../components/ui/States';
 import StatCard from '../components/ui/StatCard';
+import { formatDateTime } from '../utils/format';
+import { formatCurrency } from '../utils/format';
 
 function RiskBadge({ level }) {
   const styles = {
@@ -22,7 +24,7 @@ function RiskBadge({ level }) {
 
 export default function DashboardPage() {
   const { user } = useAuth();
-  const { socket, connected } = useSocket();
+  const { socket, connected, resyncToken } = useSocket();
   const [stats, setStats] = useState(null);
   const [transactions, setTransactions] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -42,7 +44,7 @@ export default function DashboardPage() {
     }).finally(() => setLoading(false));
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(); }, [load, resyncToken]);
 
   // Pushed updates instead of polling: the moment the backend scores a
   // new transaction (real or from the Live Feed simulation, see
@@ -50,7 +52,7 @@ export default function DashboardPage() {
   useEffect(() => {
     if (!socket) return;
     const onTransaction = ({ transaction: txn }) => {
-      setTransactions(prev => [txn, ...prev].slice(0, 10));
+      setTransactions(prev => (prev.some(t => t.id === txn.id) ? prev : [txn, ...prev]).slice(0, 10));
       setStats(prev => {
         if (!prev) return prev;
         const total = prev.total_transactions + 1;
@@ -105,7 +107,7 @@ export default function DashboardPage() {
       <div className="stagger grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
         <StatCard title="Total Transactions" value={stats?.total_transactions ?? 0} icon={Activity} />
         <StatCard title="Fraud Detected" value={stats?.fraud_count ?? 0} icon={AlertTriangle} color="text-red-400" />
-        <StatCard title="Total Amount" value={`$${(stats?.total_amount ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`} icon={DollarSign} color="text-green-400" />
+        <StatCard title="Total Amount" value={formatCurrency(stats?.total_amount ?? 0)} icon={DollarSign} color="text-green-400" />
         <StatCard title="Fraud Rate" value={`${stats?.fraud_rate ?? 0}%`} icon={TrendingUp} color={stats?.fraud_rate > 20 ? 'text-red-400' : 'text-yellow-400'} />
       </div>
 
@@ -136,7 +138,7 @@ export default function DashboardPage() {
                     <td className="px-6 py-4 text-white font-medium">
                       <Link to={`/transactions/${txn.id}`} className="hover:text-purple-400 transition-colors">{txn.merchant}</Link>
                     </td>
-                    <td className="px-6 py-4 text-white tabular-nums">${txn.amount.toFixed(2)}</td>
+                    <td className="px-6 py-4 text-white tabular-nums">{formatCurrency(txn.amount)}</td>
                     <td className="px-6 py-4 text-gray-300 capitalize">{txn.category}</td>
                     <td className="px-6 py-4"><RiskBadge level={txn.risk_level} /></td>
                     <td className="px-6 py-4">
@@ -158,7 +160,7 @@ export default function DashboardPage() {
                       )}
                     </td>
                     <td className="px-6 py-4 text-gray-400 text-sm">
-                      {new Date(txn.created_at).toLocaleString()}
+                      {formatDateTime(txn.created_at)}
                     </td>
                   </tr>
                 ))}

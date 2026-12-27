@@ -3,18 +3,26 @@ import { api } from '../context/AuthContext';
 import { useAuth } from '../context/AuthContext';
 import {
   ScrollText, Download, Code2, Webhook, Trash2, ShieldOff, ShieldCheck,
-  ShieldAlert, Network, Cpu, Users, Plus, X, RefreshCw, Pencil, Eye,
+  ShieldAlert, Network, Cpu, Users, Plus, X, RefreshCw, Pencil, Eye, SlidersHorizontal,
 } from 'lucide-react';
 import { LoadingState, ErrorState } from '../components/ui/States';
 import { downloadBlobResponse } from '../utils/download';
 import PageHeading from '../components/ui/PageHeading';
 import StatCard from '../components/ui/StatCard';
+import RiskPolicyPanel from '../components/admin/RiskPolicyPanel';
+import ModelChangesPanel from '../components/admin/ModelChangesPanel';
+import { formatDateTime, formatDate } from '../utils/format';
+import { formatCurrency } from '../utils/format';
+import { useDialogs } from '../context/DialogContext';
+import { useNotifications } from '../context/NotificationContext';
 
 const TABS = [
   { key: 'overview', label: 'Overview', icon: Users },
   { key: 'rules', label: 'Fraud Rules', icon: ShieldAlert },
   { key: 'rings', label: 'Fraud Rings', icon: Network },
   { key: 'mlops', label: 'ML Ops', icon: Cpu },
+  { key: 'modelchanges', label: 'Model Changes', icon: Cpu },
+  { key: 'policy', label: 'Risk Policy', icon: SlidersHorizontal },
   { key: 'integrations', label: 'Integrations', icon: Code2 },
   { key: 'audit', label: 'Audit Trail', icon: ScrollText },
 ];
@@ -43,6 +51,8 @@ const DRIFT_STATUS_STYLE = {
 
 export default function AdminPage() {
   const { user } = useAuth();
+  const { confirm } = useDialogs();
+  const notifications = useNotifications();
   const [activeTab, setActiveTab] = useState('overview');
 
   const [stats, setStats] = useState(null);
@@ -164,8 +174,13 @@ export default function AdminPage() {
   };
 
   const revokeApiKey = async (id) => {
-    await api.delete(`/api-keys/${id}`);
-    setApiKeys(prev => prev.map(k => (k.id === id ? { ...k, revoked_at: new Date().toISOString() } : k)));
+    const ok = await confirm({ title: 'Revoke this API key?', body: 'Anything using it stops working immediately. This cannot be undone.', confirmLabel: 'Revoke key', danger: true });
+    if (!ok) return;
+    try {
+      await api.delete(`/api-keys/${id}`);
+      setApiKeys(prev => prev.map(k => (k.id === id ? { ...k, revoked_at: new Date().toISOString() } : k)));
+      notifications.success('API key revoked.');
+    } catch (e) { notifications.error(e.friendly?.message || 'Could not revoke the key.'); }
   };
 
   const toggleWebhookActive = async (webhook) => {
@@ -251,6 +266,8 @@ export default function AdminPage() {
   };
 
   const deleteRule = async (rule) => {
+    const ok = await confirm({ title: 'Delete this fraud rule?', body: 'It stops applying to new transactions immediately. Past decisions are unchanged.', confirmLabel: 'Delete rule', danger: true });
+    if (!ok) return;
     setRuleBusyId(rule.id);
     try {
       await api.delete(`/admin/fraud-rules/${rule.id}`);
@@ -333,19 +350,6 @@ export default function AdminPage() {
     }
   };
 
-  const promoteShadow = async () => {
-    setMlBusy('promote-shadow');
-    try {
-      await api.post('/admin/ml/shadow/promote');
-      showMessage('Shadow model promoted to primary');
-      loadMlOps();
-    } catch (err) {
-      showMessage(err.response?.data?.error || 'Failed to promote shadow model');
-    } finally {
-      setMlBusy('');
-    }
-  };
-
   if (loading) return (
     <div className="p-4 sm:p-8 max-w-7xl mx-auto">
       <LoadingState label="Loading admin panel..." />
@@ -417,7 +421,14 @@ export default function AdminPage() {
                     <tr><td colSpan={6} className="px-6 py-8 text-center text-gray-500">No users found</td></tr>
                   ) : users.map(u => (
                     <tr key={u.id} className="border-b border-white/5 hover:bg-white/5 transition-colors">
-                      <td className="px-6 py-4 text-white font-medium">{u.username}</td>
+                      <td className="px-6 py-4 text-white font-medium">
+                        {u.username}
+                        {u.is_demo && (
+                          <span title="Seeded demo account — not a real customer" className="ml-2 align-middle text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/20">
+                            Demo
+                          </span>
+                        )}
+                      </td>
                       <td className="px-6 py-4 text-gray-300">{u.email}</td>
                       <td className="px-6 py-4">
                         <span className={`px-2 py-0.5 rounded text-xs font-semibold ${
@@ -476,8 +487,8 @@ export default function AdminPage() {
             <form onSubmit={submitRuleForm} className="p-6 border-b border-white/10 bg-black/20">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
                 <div>
-                  <label className="block text-xs text-gray-400 mb-1">Rule Type</label>
-                  <select
+                  <label className="block text-xs text-gray-400 mb-1" htmlFor="adminpage-f1">Rule Type</label>
+                  <select id="adminpage-f1"
                     value={ruleForm.rule_type}
                     onChange={e => updateRuleForm({ rule_type: e.target.value })}
                     className="w-full bg-[#0a0f14] border border-white/20 rounded-lg px-3 py-2 text-sm text-white"
@@ -487,8 +498,8 @@ export default function AdminPage() {
                 </div>
                 {ruleForm.rule_type === 'amount_cap' ? (
                   <div>
-                    <label className="block text-xs text-gray-400 mb-1">Threshold ($)</label>
-                    <input
+                    <label className="block text-xs text-gray-400 mb-1" htmlFor="adminpage-f2">Threshold ($)</label>
+                    <input id="adminpage-f2"
                       type="number" step="0.01" min="0.01" required
                       value={ruleForm.threshold}
                       onChange={e => updateRuleForm({ threshold: e.target.value })}
@@ -498,8 +509,8 @@ export default function AdminPage() {
                   </div>
                 ) : (
                   <div>
-                    <label className="block text-xs text-gray-400 mb-1">Value</label>
-                    <input
+                    <label className="block text-xs text-gray-400 mb-1" htmlFor="adminpage-f3">Value</label>
+                    <input id="adminpage-f3"
                       type="text" required maxLength={255}
                       value={ruleForm.value}
                       onChange={e => updateRuleForm({ value: e.target.value })}
@@ -510,8 +521,8 @@ export default function AdminPage() {
                 )}
               </div>
               <div className="mb-4">
-                <label className="block text-xs text-gray-400 mb-1">Reason (optional)</label>
-                <input
+                <label className="block text-xs text-gray-400 mb-1" htmlFor="adminpage-f4">Reason (optional)</label>
+                <input id="adminpage-f4"
                   type="text" maxLength={500}
                   value={ruleForm.reason}
                   onChange={e => updateRuleForm({ reason: e.target.value })}
@@ -532,7 +543,7 @@ export default function AdminPage() {
                     <ul className="mt-2 space-y-1">
                       {preview.sample.map(t => (
                         <li key={t.id} className="text-xs text-gray-400">
-                          #{t.id} — {t.merchant} — ${Number(t.amount).toFixed(2)} — {new Date(t.created_at).toLocaleDateString()}
+                          #{t.id} — {t.merchant} — {formatCurrency(t.amount)} — {formatDate(t.created_at)}
                         </li>
                       ))}
                     </ul>
@@ -584,7 +595,7 @@ export default function AdminPage() {
                     <tr className="border-b border-white/5 hover:bg-white/5 transition-colors">
                       <td className="px-6 py-3 text-white text-sm">{RULE_TYPE_LABEL[rule.rule_type] || rule.rule_type}</td>
                       <td className="px-6 py-3 text-gray-300 text-sm font-mono">
-                        {rule.rule_type === 'amount_cap' ? `$${Number(rule.threshold).toLocaleString()}` : rule.value}
+                        {rule.rule_type === 'amount_cap' ? formatCurrency(rule.threshold, { decimals: 0 }) : rule.value}
                       </td>
                       <td className="px-6 py-3 text-gray-400 text-sm max-w-xs truncate">{rule.reason || '—'}</td>
                       <td className="px-6 py-3 text-gray-400 text-sm">{rule.updated_by_username || '—'}</td>
@@ -628,8 +639,8 @@ export default function AdminPage() {
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-3">
                             {rule.rule_type === 'amount_cap' ? (
                               <div>
-                                <label className="block text-xs text-gray-400 mb-1">Threshold ($)</label>
-                                <input
+                                <label className="block text-xs text-gray-400 mb-1" htmlFor="adminpage-f5">Threshold ($)</label>
+                                <input id="adminpage-f5"
                                   type="number" step="0.01" min="0.01" required
                                   value={editRuleForm.threshold}
                                   onChange={e => setEditRuleForm(f => ({ ...f, threshold: e.target.value }))}
@@ -638,8 +649,8 @@ export default function AdminPage() {
                               </div>
                             ) : (
                               <div>
-                                <label className="block text-xs text-gray-400 mb-1">Value</label>
-                                <input
+                                <label className="block text-xs text-gray-400 mb-1" htmlFor="adminpage-f6">Value</label>
+                                <input id="adminpage-f6"
                                   type="text" required maxLength={255}
                                   value={editRuleForm.value}
                                   onChange={e => setEditRuleForm(f => ({ ...f, value: e.target.value }))}
@@ -648,8 +659,8 @@ export default function AdminPage() {
                               </div>
                             )}
                             <div>
-                              <label className="block text-xs text-gray-400 mb-1">Reason</label>
-                              <input
+                              <label className="block text-xs text-gray-400 mb-1" htmlFor="adminpage-f7">Reason</label>
+                              <input id="adminpage-f7"
                                 type="text" maxLength={500}
                                 value={editRuleForm.reason}
                                 onChange={e => setEditRuleForm(f => ({ ...f, reason: e.target.value }))}
@@ -732,6 +743,9 @@ export default function AdminPage() {
         </div>
       )}
 
+      {activeTab === 'policy' && <RiskPolicyPanel onMessage={showMessage} />}
+      {activeTab === 'modelchanges' && <ModelChangesPanel onMessage={showMessage} />}
+
       {activeTab === 'mlops' && (
         <div className="space-y-6">
           {mlLoading ? (
@@ -754,7 +768,7 @@ export default function AdminPage() {
                       <tr className="border-b border-white/10 text-gray-400 text-sm">
                         <th className="text-left px-6 py-3">Version</th>
                         <th className="text-left px-6 py-3">Model Type</th>
-                        <th className="text-left px-6 py-3">PR-AUC</th>
+                        <th className="text-left px-6 py-3" title="Measured on held-out SYNTHETIC data (chronological split). Not a measure of accuracy on real traffic.">PR-AUC (synthetic data)</th>
                         <th className="text-left px-6 py-3">Trained</th>
                         <th className="text-left px-6 py-3">Status</th>
                       </tr>
@@ -767,7 +781,7 @@ export default function AdminPage() {
                           <td className="px-6 py-3 text-white font-mono text-sm">{v.version}</td>
                           <td className="px-6 py-3 text-gray-300 text-sm">{v.best_model_type}</td>
                           <td className="px-6 py-3 text-gray-300 text-sm">{v.pr_auc}</td>
-                          <td className="px-6 py-3 text-gray-400 text-sm">{v.trained_at ? new Date(v.trained_at).toLocaleDateString() : '—'}</td>
+                          <td className="px-6 py-3 text-gray-400 text-sm">{v.trained_at ? formatDate(v.trained_at) : '—'}</td>
                           <td className="px-6 py-3">
                             {v.version === mlActiveVersion && <span className="px-2 py-0.5 rounded text-xs font-semibold bg-purple-600 text-white">Active</span>}
                             {v.version === mlShadow?.shadow_version && <span className="ml-1 px-2 py-0.5 rounded text-xs font-semibold bg-blue-500/20 text-blue-400">Shadow</span>}
@@ -860,13 +874,13 @@ export default function AdminPage() {
                         </div>
                       </div>
                     )}
+                    <p className="text-xs text-gray-500 mb-3">Agreement with the primary model shows the two behave alike, not that the shadow model is more accurate. Promotion is judged on gates, a labelled comparison and confirmed outcomes, and needs a second admin&apos;s approval.</p>
                     <div className="flex items-center gap-2">
                       <button
-                        onClick={promoteShadow}
-                        disabled={mlBusy === 'promote-shadow'}
-                        className="bg-green-600 hover:bg-green-700 disabled:opacity-50 text-white px-4 py-2 rounded-lg text-sm transition-colors"
+                        onClick={() => setActiveTab('modelchanges')}
+                        className="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg text-sm transition-colors"
                       >
-                        {mlBusy === 'promote-shadow' ? 'Promoting...' : 'Promote to Primary'}
+                        Request promotion…
                       </button>
                       <button
                         onClick={clearShadow}
@@ -880,8 +894,8 @@ export default function AdminPage() {
                 ) : (
                   <form onSubmit={setShadow} className="flex flex-wrap items-end gap-3">
                     <div>
-                      <label className="block text-xs text-gray-400 mb-1">Registry version to shadow-score (e.g. v2)</label>
-                      <input
+                      <label className="block text-xs text-gray-400 mb-1" htmlFor="adminpage-f8">Registry version to shadow-score (e.g. v2)</label>
+                      <input id="adminpage-f8"
                         type="text" required pattern="v\d+" title="e.g. v1, v2"
                         value={shadowVersionInput}
                         onChange={e => setShadowVersionInput(e.target.value)}
@@ -1004,7 +1018,7 @@ export default function AdminPage() {
                   <tr><td colSpan={6} className="px-6 py-8 text-center text-gray-500">No audit events yet</td></tr>
                 ) : auditLogs.map(log => (
                   <tr key={log.id} className="border-b border-white/5 hover:bg-white/5 transition-colors">
-                    <td className="px-6 py-3 text-gray-400 text-sm whitespace-nowrap">{new Date(log.created_at).toLocaleString()}</td>
+                    <td className="px-6 py-3 text-gray-400 text-sm whitespace-nowrap">{formatDateTime(log.created_at)}</td>
                     <td className="px-6 py-3 text-white text-sm">{log.username || 'unknown'}</td>
                     <td className="px-6 py-3 text-gray-300 text-sm font-mono">{log.action}</td>
                     <td className="px-6 py-3 text-gray-400 text-sm">
