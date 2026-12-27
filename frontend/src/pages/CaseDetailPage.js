@@ -102,9 +102,16 @@ export default function CaseDetailPage() {
 
         <section aria-label="Linked entities" className="bg-[#111820] border border-white/10 rounded-xl p-4 text-sm space-y-3">
           <h2 className="text-white font-semibold">Linked entities</h2>
-          <p className="text-gray-300"><span className="text-gray-400">Accounts:</span> {d.links.users.map((u) => u.username).join(', ') || '—'}</p>
-          <p className="text-gray-300"><span className="text-gray-400">Devices:</span> {d.links.devices.map((x) => `${x.label} (${x.transactions})`).join(', ') || '—'}</p>
-          <p className="text-gray-300"><span className="text-gray-400">IPs:</span> {d.links.ips.map((x) => `${x.value} (${x.transactions})`).join(', ') || '—'}</p>
+          <p className="text-gray-300"><span className="text-gray-400">Accounts:</span> {d.links.users.length ? d.links.users.map((u) => (u.user_id || u.id ? <Link key={u.user_id || u.id} className="text-cyan-300 hover:underline mr-2" to={`/customer-profiles?user=${u.user_id || u.id}`}>{u.username}</Link> : <span key={u.username} className="mr-2">{u.username}</span>)) : '—'}</p>
+          <p className="text-gray-300"><span className="text-gray-400">Devices:</span> {d.links.devices.length ? d.links.devices.map((x) => {
+            const tx = d.transactions.find((t) => t.device_fingerprint === x.value);
+            return tx ? <Link key={x.label} className="text-cyan-300 hover:underline mr-2" to={`/relationships?transactionId=${tx.id}`}>{x.label} ({x.transactions})</Link> : <span key={x.label} className="mr-2">{x.label} ({x.transactions})</span>;
+          }) : '—'}</p>
+          <p className="text-gray-300"><span className="text-gray-400">IPs:</span> {d.links.ips.length ? d.links.ips.map((x) => {
+            const tx = d.transactions.find((t) => t.ip_address === x.value);
+            return tx ? <Link key={x.value} className="text-cyan-300 hover:underline mr-2" to={`/relationships?transactionId=${tx.id}`}>{x.value} ({x.transactions})</Link> : <span key={x.value} className="mr-2">{x.value} ({x.transactions})</span>;
+          }) : '—'}</p>
+          <p className="text-xs text-gray-500">Shared devices and IP addresses have innocent explanations (households, offices, carriers). Treat them as leads to check, not proof.</p>
           <p className="text-gray-300"><span className="text-gray-400">Disputes:</span> {d.links.disputes.length ? d.links.disputes.map((x) => `#${x.id} ${x.status} ${formatCurrency(x.amount_disputed)}`).join(', ') : '—'}</p>
           <div>
             <span className="text-gray-400">Other cases touching the same account, device or IP:</span>{' '}

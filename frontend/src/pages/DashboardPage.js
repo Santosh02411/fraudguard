@@ -8,6 +8,7 @@ import { LoadingState, ErrorState, EmptyState } from '../components/ui/States';
 import StatCard from '../components/ui/StatCard';
 import { formatDateTime } from '../utils/format';
 import { formatCurrency } from '../utils/format';
+import InvestigationDashboard from '../components/workspace/InvestigationDashboard';
 
 function RiskBadge({ level }) {
   const styles = {
@@ -22,7 +23,13 @@ function RiskBadge({ level }) {
   );
 }
 
+/** Investigators get the workspace; ordinary accounts keep a simple view of their own transactions. */
 export default function DashboardPage() {
+  const { user } = useAuth();
+  return user?.role === 'admin' ? <InvestigationDashboard /> : <AccountDashboard />;
+}
+
+function AccountDashboard() {
   const { user } = useAuth();
   const { socket, connected, resyncToken } = useSocket();
   const [stats, setStats] = useState(null);

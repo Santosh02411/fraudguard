@@ -6,12 +6,23 @@ import { LoadingState, ErrorState } from '../components/ui/States';
 import { downloadBlobResponse, downloadJson } from '../utils/download';
 import TrendChart from '../components/performance/TrendChart';
 import ModelHealthPanel from '../components/performance/ModelHealthPanel';
+import HistoryAndChallenger from '../components/performance/HistoryAndChallenger';
 
 const pct = (v) => (v === null || v === undefined ? '—' : `${(v * 100).toFixed(1)}%`);
 const ci = (a) => (a && a[0] !== null && a[1] !== null ? `${(a[0] * 100).toFixed(0)}–${(a[1] * 100).toFixed(0)}%` : null);
 const DIMENSIONS = [['risk_band', 'Risk band'], ['category', 'Category'], ['merchant', 'Merchant'], ['customer_cohort', 'Customer cohort']];
 
-function Metric({ label, value, range, sub, low }) {
+/** A headline metric. When the labels behind it are below the floor it shows what is missing instead of a number. */
+function Metric({ label, value, range, sub, low, availability }) {
+  if (availability && availability.available === false) {
+    return (
+      <div className="bg-[#111820] border border-white/10 rounded-xl p-4" data-testid={`metric-${label}`}>
+        <p className="text-gray-400 text-xs">{label}</p>
+        <p className="text-lg font-semibold text-gray-300">Not enough labels yet</p>
+        <p className="text-xs text-gray-500 mt-1">Have {availability.have}, need at least {availability.need} analyst or customer outcomes before this is shown.</p>
+      </div>
+    );
+  }
   return (
     <div className="bg-[#111820] border border-white/10 rounded-xl p-4" data-testid={`metric-${label}`}>
       <p className="text-gray-400 text-xs">{label}</p>
@@ -48,19 +59,28 @@ function PerformanceView() {
   const [loading, setLoading] = useState(true);
   const [dim, setDim] = useState('risk_band');
   const [exportError, setExportError] = useState('');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [seg, setSeg] = useState({ version: '', category: '', risk_level: '', card_type: '' });
+  const params = useCallback((extra = {}) => ({
+    maturity_days: maturity,
+    ...(from || to ? { ...(from ? { from } : {}), ...(to ? { to } : {}) } : { days }),
+    ...Object.fromEntries(Object.entries(seg).filter(([, v]) => v)),
+    ...extra,
+  }), [days, maturity, from, to, seg]);
 
   const load = useCallback(() => {
     setLoading(true); setError('');
-    api.get('/admin/model-performance', { params: { days, maturity_days: maturity } })
+    api.get('/admin/model-performance', { params: params() })
       .then((r) => setData(r.data))
       .catch((e) => setError(e.response?.data?.error || 'Failed to load model performance'))
       .finally(() => setLoading(false));
-  }, [days, maturity]);
+  }, [params]);
   useEffect(() => { load(); }, [load]);
 
   const exportCsv = async () => {
     setExportError('');
-    try { downloadBlobResponse(await api.get('/admin/model-performance', { params: { days, maturity_days: maturity, format: 'csv' }, responseType: 'blob' }), 'model-performance.csv'); }
+    try { downloadBlobResponse(await api.get('/admin/model-performance', { params: params({ format: 'csv' }), responseType: 'blob' }), 'model-performance.csv'); }
     catch { setExportError('Export failed'); }
   };
 
@@ -84,17 +104,65 @@ function PerformanceView() {
       </div>
       {exportError && <p className="text-red-400 text-sm">{exportError}</p>}
 
+      <section aria-label="Filters" className="flex flex-wrap items-end gap-3 text-sm bg-[#111820] border border-white/10 rounded-xl p-3">
+        <div><label htmlFor="mp-from" className="block text-xs text-gray-400">From</label><input id="mp-from" type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="bg-[#0a0f14] border border-white/20 rounded-lg px-2 py-1 text-white" /></div>
+        <div><label htmlFor="mp-to" className="block text-xs text-gray-400">To</label><input id="mp-to" type="date" value={to} onChange={(e) => setTo(e.target.value)} className="bg-[#0a0f14] border border-white/20 rounded-lg px-2 py-1 text-white" /></div>
+        {[['version', 'Model version', 'versions'], ['category', 'Category', 'categories'], ['risk_level', 'Risk level', 'risk_levels'], ['card_type', 'Card type', 'card_types']].map(([k, label, opt]) => (
+          <div key={k}><label htmlFor={`mp-seg-${k}`} className="block text-xs text-gray-400">{label}</label>
+            <select id={`mp-seg-${k}`} value={seg[k]} onChange={(e) => setSeg({ ...seg, [k]: e.target.value })} className="bg-[#0a0f14] border border-white/20 rounded-lg px-2 py-1 text-white">
+              <option value="">All</option>
+              {(data?.filter_options?.[opt] || (seg[k] ? [seg[k]] : [])).map((v) => <option key={v} value={v}>{v}</option>)}
+            </select></div>
+        ))}
+        {(from || to || Object.values(seg).some(Boolean)) && <button type="button" onClick={() => { setFrom(''); setTo(''); setSeg({ version: '', category: '', risk_level: '', card_type: '' }); }} className="px-3 py-1.5 rounded-lg bg-white/5 text-gray-200">Clear filters</button>}
+        <p className="text-xs text-gray-500 basis-full">{from || to ? 'A date range replaces the window.' : `Window: last ${days} days.`} Every figure below is for the selected segment only.</p>
+      </section>
+
       {loading && <LoadingState label="Computing performance from outcomes..." />}
       {error && <ErrorState message={error} onRetry={load} />}
 
       {data && !loading && (
         <>
+          {data.immediate && (
+            <section aria-label="Immediate prediction metrics" className="bg-[#111820] border border-white/10 rounded-xl p-4" data-testid="immediate">
+              <h2 className="text-white font-semibold">Immediate: what the model did</h2>
+              <p className="text-xs text-gray-500 mb-3">{data.immediate.note}</p>
+              <dl className="grid grid-cols-2 md:grid-cols-5 gap-4 text-sm">
+                <div><dt className="text-gray-400">Predictions</dt><dd className="text-white text-xl tabular-nums">{data.immediate.prediction_volume}</dd></div>
+                <div><dt className="text-gray-400">ML-scored</dt><dd className="text-white text-xl tabular-nums">{data.immediate.ml_scored}</dd></div>
+                <div><dt className="text-gray-400">Rule-engine fallbacks</dt><dd className="text-white text-xl tabular-nums">{data.immediate.rule_engine_fallbacks}</dd><dd className="text-xs text-gray-500">{pct(data.immediate.fallback_rate)} of predictions</dd></div>
+                <div><dt className="text-gray-400">Hard-rule overrides</dt><dd className="text-white text-xl tabular-nums">{data.immediate.hard_rule_overrides}</dd></div>
+                <div><dt className="text-gray-400">Flagged rate</dt><dd className="text-white text-xl tabular-nums">{pct(data.immediate.flagged_rate)}</dd><dd className="text-xs text-gray-500">high {data.immediate.by_risk_level.high} · medium {data.immediate.by_risk_level.medium}</dd></div>
+              </dl>
+            </section>
+          )}
+
+          <div>
+            <h2 className="text-white font-semibold">Delayed: was it right?</h2>
+            <p className="text-xs text-gray-500 mb-2" data-testid="delayed-note">{data.delayed?.note || 'These need confirmed outcomes.'}{data.delayed?.label_status === 'insufficient' && ` Only ${data.delayed.reviewed} reviewed so far; metrics appear once at least ${data.delayed.floor} are available.`}</p>
+          </div>
           <section aria-label="Headline metrics" className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <Metric label="Precision" value={pct(o.precision)} range={ci(o.precision_ci)} sub={`${o.confirmed_fraud} confirmed of ${o.reviewed} reviewed alerts`} low={o.low_sample} />
-            <Metric label="Recall (estimate)" value={pct(o.recall_estimate)} range={ci(o.recall_ci)} sub={`${o.missed_candidates} unflagged transactions disputed by customers`} />
-            <Metric label="False-positive rate (estimate)" value={pct(o.false_positive_rate_estimate)} range={ci(o.fpr_ci)} sub={`${o.false_positives} false positives / ${o.presumed_legitimate} presumed legitimate`} />
-            <Metric label="PR-AUC" value={o.pr_auc === null ? '—' : o.pr_auc.toFixed(3)} sub={`baseline ${o.pr_auc_baseline ?? '—'} · reviewed-only ${o.pr_auc_reviewed_only === null ? '—' : o.pr_auc_reviewed_only.toFixed(3)}`} />
+            <Metric label="Precision" value={pct(o.precision)} range={ci(o.precision_ci)} sub={`${o.confirmed_fraud} confirmed of ${o.reviewed} reviewed alerts`} low={o.low_sample} availability={o.availability?.precision} />
+            <Metric label="Recall (estimate)" value={pct(o.recall_estimate)} range={ci(o.recall_ci)} sub={`${o.missed_candidates} unflagged transactions disputed by customers`} availability={o.availability?.recall_estimate} />
+            <Metric label="False-positive rate (estimate)" value={pct(o.false_positive_rate_estimate)} range={ci(o.fpr_ci)} sub={`${o.false_positives} false positives / ${o.presumed_legitimate} presumed legitimate`} availability={o.availability?.false_positive_rate_estimate} />
+            <Metric label="PR-AUC" value={o.pr_auc === null ? '—' : o.pr_auc.toFixed(3)} sub={`baseline ${o.pr_auc_baseline ?? '—'} · reviewed-only ${o.pr_auc_reviewed_only === null ? '—' : o.pr_auc_reviewed_only.toFixed(3)}`} availability={o.availability?.pr_auc} />
           </section>
+
+          {data.calibration && (
+            <section aria-label="Calibration" className="bg-[#111820] border border-white/10 rounded-xl p-4" data-testid="calibration">
+              <h2 className="text-white font-semibold mb-1">Calibration</h2>
+              {data.calibration.status !== 'ok'
+                ? <p className="text-sm text-gray-400">Not enough labels to judge calibration: {data.calibration.detail}.</p>
+                : (
+                  <>
+                    <p className="text-sm text-gray-300 mb-2">Brier {data.calibration.brier} · expected calibration error {data.calibration.ece} · {data.calibration.n} reviewed, model-scored alerts</p>
+                    <table className="w-full text-sm"><thead><tr className="text-left text-gray-400 text-xs"><th className="p-2">Score band</th><th>Cases</th><th>Mean predicted</th><th>Observed fraud rate</th></tr></thead>
+                      <tbody>{data.calibration.bins.map((b) => <tr key={b.range} className="border-t border-white/5 text-gray-200"><td className="p-2">{b.range}</td><td>{b.n}{b.low_sample && <span className="ml-1 text-xs text-yellow-400">low n</span>}</td><td>{pct(b.mean_predicted)}</td><td>{pct(b.observed_fraud_rate)}</td></tr>)}</tbody></table>
+                  </>
+                )}
+              <p className="text-xs text-gray-500 mt-2">{data.calibration.caveat}</p>
+            </section>
+          )}
 
           <section aria-label="Outcome feedback" className="bg-[#111820] border border-white/10 rounded-xl p-4">
             <h2 className="text-white font-semibold mb-3">Outcome feedback loop</h2>
@@ -159,7 +227,7 @@ function PerformanceView() {
 
 export default function ModelPerformancePage() {
   const [tab, setTab] = useState('performance');
-  const tabs = [['performance', 'Performance'], ['health', 'Health & drift']];
+  const tabs = [['performance', 'Performance'], ['history', 'History & challenger'], ['health', 'Health & drift']];
   return (
     <div className="space-y-4">
       <div role="tablist" aria-label="Model views" className="flex gap-1 border-b border-white/10">
@@ -168,7 +236,9 @@ export default function ModelPerformancePage() {
             className={`px-4 py-2 text-sm -mb-px border-b-2 ${tab === key ? 'border-cyan-400 text-white' : 'border-transparent text-gray-400 hover:text-gray-200'}`}>{label}</button>
         ))}
       </div>
-      {tab === 'performance' ? <PerformanceView /> : <ModelHealthPanel />}
+      {tab === 'performance' && <PerformanceView />}
+      {tab === 'history' && <HistoryAndChallenger />}
+      {tab === 'health' && <ModelHealthPanel />}
     </div>
   );
 }

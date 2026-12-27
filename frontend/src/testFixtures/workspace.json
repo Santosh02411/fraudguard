@@ -1,0 +1,544 @@
+{
+ "intelligence": {
+  "generated_at": "2026-11-05T04:43:08.199Z",
+  "transaction": {
+   "provenance": {
+    "kind": "recorded_fact",
+    "label": "Recorded",
+    "note": "Fields exactly as stored."
+   },
+   "id": 7,
+   "user_id": 2,
+   "username": "fx_user",
+   "amount": 900,
+   "merchant": "Gadgets",
+   "category": "electronics",
+   "location": "Lagos",
+   "card_type": "credit",
+   "device_fingerprint": "devZ",
+   "ip_address": "8.8.4.4",
+   "status": "completed",
+   "created_at": "2026-11-05T04:43:08.194Z",
+   "is_synthetic": false,
+   "geo": {
+    "status": null,
+    "distance_km": null,
+    "required_kmh": null
+   }
+  },
+  "decision": {
+   "provenance": {
+    "kind": "recorded_fact",
+    "label": "Recorded at decision time",
+    "note": "Copied when the decision was made; later model, rule or threshold changes do not alter it."
+   },
+   "outcome": {
+    "fraud_score": 90,
+    "risk_level": "high",
+    "flagged": false,
+    "decided_at": "2026-11-05T04:43:08.194Z",
+    "decided_by": "fallback"
+   },
+   "current": null,
+   "versions": {
+    "model_version": null,
+    "model_name": null,
+    "ruleset_version": null,
+    "ruleset_hash": null,
+    "policy_version": null,
+    "engine_version": "fraudguard-backend@1.0.0/decision-schema-1"
+   },
+   "thresholds": {
+    "basis": "unknown",
+    "note": "Recorded before decision auditing existed; the thresholds in force were not captured."
+   },
+   "snapshot": {
+    "status": "not_captured",
+    "features_sha256": null,
+    "origin": "backfill",
+    "note": "Recorded before decision snapshots existed: the model inputs, rule-set version and thresholds were not captured and are not reconstructed here."
+   },
+   "integrity": {
+    "chain_ok": null,
+    "records": 1
+   },
+   "history": [
+    {
+     "seq": 1,
+     "type": "original",
+     "origin": "backfill",
+     "at": "2026-11-05T04:43:08.194Z",
+     "fraud_score": 90,
+     "risk_level": "high",
+     "model_version": null,
+     "ruleset_version": null,
+     "applied": true,
+     "actor": null
+    }
+   ]
+  },
+  "explanation": {
+   "ml": {
+    "provenance": {
+     "kind": "model_output",
+     "label": "Model-generated",
+     "note": "A statistical estimate learned from past data. It is an interpretation, not evidence that this transaction is fraudulent."
+    },
+    "status": "not_used",
+    "model_version": null,
+    "probability": null,
+    "raw_probability": null,
+    "calibrated": null,
+    "latency_ms": null,
+    "error": null,
+    "calibration_guard_applied": false,
+    "attribution": {
+     "items": [],
+     "caveat": "Only the largest few model attributions are stored, not all of them. They describe how the model arrived at its estimate. They show which inputs moved the model's output, not which inputs caused fraud, and they are not proof."
+    }
+   },
+   "rules": {
+    "provenance": {
+     "kind": "rule_output",
+     "label": "Deterministic rules",
+     "note": "Fixed conditions evaluated against the transaction. The same input always gives the same result for a given rule-set version."
+    },
+    "ruleset_version": null,
+    "hard_rules_triggered": [],
+    "overrode_model": false,
+    "reported_reasons": [
+     {
+      "text": "Large amount",
+      "kind": "other"
+     }
+    ],
+    "rule_engine_score": null,
+    "network_signal": null,
+    "note": "The scoring engine merges reasons from several stages; the kind shown is inferred from the wording where the record does not label it."
+   },
+   "fallback": {
+    "provenance": {
+     "kind": "rule_output",
+     "label": "Fallback scoring",
+     "note": "Used when the model could not score the transaction."
+    },
+    "used": true,
+    "ml_status": "not_used",
+    "reason": null,
+    "score": 90,
+    "note": "The score is a rule-engine point total (0–100), not a probability."
+   }
+  },
+  "features": {
+   "provenance": {
+    "kind": "recorded_fact",
+    "label": "Model inputs as recorded",
+    "note": "The behavioural features the engine computed at decision time (identifiers such as IP and device are not stored in the snapshot)."
+   },
+   "status": "not_captured",
+   "items": [],
+   "history_transactions_considered": null
+  },
+  "behaviour": {
+   "provenance": {
+    "kind": "derived_from_history",
+    "label": "Computed from recorded history",
+    "note": "Plain arithmetic over this account's earlier recorded transactions of the same kind (real with real, demo with demo). It describes how unusual this is for the account; it does not say why."
+   },
+   "prior_transactions": 6,
+   "history_window_days": 90,
+   "amount": {
+    "available": true,
+    "caveat": "Only 6 prior transaction(s); treat comparisons as weak.",
+    "this": 900,
+    "median": 22.5,
+    "mean": 22.5,
+    "p90": 25,
+    "max": 25,
+    "ratio_to_median": 40,
+    "z_score": 469.04,
+    "percentile": 100,
+    "exceeds_previous_max": true
+   },
+   "velocity": {
+    "available": true,
+    "caveat": "Only 6 prior transaction(s); treat comparisons as weak.",
+    "last_hour": 1,
+    "last_24h": 2,
+    "typical_per_day": 1,
+    "minutes_since_previous": 1440
+   },
+   "device": {
+    "available": true,
+    "caveat": "Only 6 prior transaction(s); treat comparisons as weak.",
+    "new_for_account": true,
+    "prior_uses": 0,
+    "first_seen_at": null,
+    "distinct_devices": 1,
+    "note": "A client identifier is a browser/app signature, not a physical device; a new one is weak evidence on its own."
+   },
+   "location": {
+    "available": true,
+    "caveat": "Only 6 prior transaction(s); treat comparisons as weak.",
+    "new_for_account": true,
+    "prior_uses": 0,
+    "distinct_locations": 1,
+    "most_common": {
+     "location": "NYC",
+     "share_pct": 100
+    },
+    "recorded_travel_check": null,
+    "note": "Locations are city-level and may be the merchant's, not the cardholder's."
+   },
+   "merchant": {
+    "available": true,
+    "merchant_prior_uses": 0,
+    "category_prior_uses": 0,
+    "category_share_pct": 0
+   },
+   "time_of_day": {
+    "available": false,
+    "reason": "Needs at least 10 earlier transactions for a typical-hours comparison (has 6)."
+   }
+  },
+  "timeline": [
+   {
+    "at": "2026-10-30T04:43:08.194Z",
+    "kind": "transaction",
+    "current": false,
+    "id": 1,
+    "summary": "$20.00 at Cafe",
+    "location": "NYC",
+    "risk_level": "low",
+    "fraud_score": 5,
+    "status": "completed"
+   },
+   {
+    "at": "2026-10-31T04:43:08.194Z",
+    "kind": "transaction",
+    "current": false,
+    "id": 2,
+    "summary": "$21.00 at Cafe",
+    "location": "NYC",
+    "risk_level": "low",
+    "fraud_score": 5,
+    "status": "completed"
+   },
+   {
+    "at": "2026-11-01T04:43:08.194Z",
+    "kind": "transaction",
+    "current": false,
+    "id": 3,
+    "summary": "$22.00 at Cafe",
+    "location": "NYC",
+    "risk_level": "low",
+    "fraud_score": 5,
+    "status": "completed"
+   },
+   {
+    "at": "2026-11-02T04:43:08.194Z",
+    "kind": "transaction",
+    "current": false,
+    "id": 4,
+    "summary": "$23.00 at Cafe",
+    "location": "NYC",
+    "risk_level": "low",
+    "fraud_score": 5,
+    "status": "completed"
+   },
+   {
+    "at": "2026-11-03T04:43:08.194Z",
+    "kind": "transaction",
+    "current": false,
+    "id": 5,
+    "summary": "$24.00 at Cafe",
+    "location": "NYC",
+    "risk_level": "low",
+    "fraud_score": 5,
+    "status": "completed"
+   },
+   {
+    "at": "2026-11-04T04:43:08.194Z",
+    "kind": "transaction",
+    "current": false,
+    "id": 6,
+    "summary": "$25.00 at Cafe",
+    "location": "NYC",
+    "risk_level": "low",
+    "fraud_score": 5,
+    "status": "completed"
+   },
+   {
+    "at": "2026-11-05T04:43:08.194Z",
+    "kind": "transaction",
+    "current": true,
+    "id": 7,
+    "summary": "$900.00 at Gadgets",
+    "location": "Lagos",
+    "risk_level": "high",
+    "fraud_score": 90,
+    "status": "completed"
+   },
+   {
+    "at": "2026-11-05T04:43:08.194Z",
+    "kind": "alert_opened",
+    "summary": "Alert 1 opened (high)",
+    "ref": {
+     "type": "alert",
+     "id": 1
+    }
+   }
+  ],
+  "links": {
+   "provenance": {
+    "kind": "heuristic",
+    "label": "Navigation aids",
+    "note": "Shared identifiers and clusters are review priorities, not findings."
+   },
+   "alert": {
+    "id": 1,
+    "severity": "high",
+    "status": "open",
+    "verdict": null,
+    "resolved": false,
+    "assignee": null,
+    "escalation_level": 0,
+    "due_at": "2026-11-05T05:43:08.194Z"
+   },
+   "cases": [],
+   "disputes": [],
+   "account": {
+    "user_id": 2,
+    "username": "fx_user",
+    "profile": {
+     "score": 15,
+     "band": "low",
+     "confidence": "medium",
+     "disclaimer": "Analyst aid only. Not used by live scoring, never blocks or declines a transaction, and is not evidence of fraud on its own."
+    }
+   },
+   "device": {
+    "value": "devZ",
+    "other_accounts": 0,
+    "hub": false,
+    "accounts": [],
+    "note": null
+   },
+   "ip": {
+    "value": "8.8.4.4",
+    "other_accounts": 0,
+    "hub": false,
+    "accounts": [],
+    "note": null,
+    "private_address": false
+   },
+   "cluster": null
+  },
+  "outcome": {
+   "alert_verdict": null,
+   "label": "unreviewed"
+  }
+ },
+ "compare": {
+  "transactions": [
+   {
+    "id": 7,
+    "username": "fx_user",
+    "created_at": "2026-11-05T04:43:08.194Z",
+    "outcome": "unreviewed",
+    "score": 90,
+    "risk_level": "high",
+    "decided_by": "fallback",
+    "model_version": null,
+    "ruleset_version": null,
+    "snapshot": "not_captured",
+    "facts": {
+     "amount": 900,
+     "merchant": "Gadgets",
+     "category": "electronics",
+     "location": "Lagos",
+     "card_type": "credit",
+     "status": "completed"
+    },
+    "behaviour": {
+     "amount_ratio_to_median": 40,
+     "amount_z": 469.04,
+     "last_hour": 1,
+     "last_24h": 2,
+     "new_device": true,
+     "new_location": true,
+     "prior_transactions": 6
+    },
+    "hard_rules": 0,
+    "ml_status": "not_used",
+    "ml_probability": null,
+    "fallback_used": true,
+    "features": {}
+   },
+   {
+    "id": 1,
+    "username": "fx_user",
+    "created_at": "2026-10-30T04:43:08.194Z",
+    "outcome": "unreviewed",
+    "score": 5,
+    "risk_level": "low",
+    "decided_by": "fallback",
+    "model_version": null,
+    "ruleset_version": null,
+    "snapshot": "not_captured",
+    "facts": {
+     "amount": 20,
+     "merchant": "Cafe",
+     "category": "food",
+     "location": "NYC",
+     "card_type": "credit",
+     "status": "completed"
+    },
+    "behaviour": {
+     "amount_ratio_to_median": null,
+     "amount_z": null,
+     "last_hour": null,
+     "last_24h": null,
+     "new_device": null,
+     "new_location": null,
+     "prior_transactions": 0
+    },
+    "hard_rules": 0,
+    "ml_status": "not_used",
+    "ml_probability": null,
+    "fallback_used": true,
+    "features": {}
+   }
+  ],
+  "feature_rows": [],
+  "notes": [
+   "Columns are labelled by recorded analyst outcome (confirmed fraud, false positive, unreviewed), not by model score.",
+   "Some transactions have no captured feature snapshot; their feature cells are blank rather than reconstructed.",
+   "None of these transactions has an analyst verdict yet, so differences here are descriptive only.",
+   "Differences show what varied between the transactions, not what caused any outcome."
+  ]
+ },
+ "queue": {
+  "items": [
+   {
+    "type": "alert",
+    "id": 1,
+    "title": "Gadgets · $900.00",
+    "priority": "high",
+    "status": "open",
+    "assignee": null,
+    "assigned_to": null,
+    "age_hours": 0,
+    "due_at": "2026-11-05T05:43:08.194Z",
+    "overdue": false,
+    "escalation_level": 0,
+    "amount": 900,
+    "merchant": "Gadgets",
+    "location": "Lagos",
+    "score": 90,
+    "account": "fx_user",
+    "user_id": 2,
+    "links": {
+     "alert_id": 1,
+     "transaction_id": 7,
+     "user_id": 2
+    }
+   }
+  ],
+  "total": 1,
+  "page": 1,
+  "limit": 20,
+  "counts": {
+   "total": 1,
+   "unassigned": 1,
+   "overdue": 0,
+   "escalated": 0
+  },
+  "truncated": false,
+  "generated_at": "2026-11-05T04:43:08.223Z"
+ },
+ "overview": {
+  "generated_at": "2026-11-05T04:43:08.227Z",
+  "pressure": {
+   "queue_total": 1,
+   "unresolved_high_risk": 1,
+   "overdue": 0,
+   "unassigned": 1,
+   "escalated": 0,
+   "mine": 0,
+   "stale_cases": 0
+  },
+  "urgent_cases": [],
+  "high_risk_alerts": [
+   {
+    "type": "alert",
+    "id": 1,
+    "title": "Gadgets · $900.00",
+    "priority": "high",
+    "status": "open",
+    "assignee": null,
+    "assigned_to": null,
+    "age_hours": 0,
+    "due_at": "2026-11-05T05:43:08.194Z",
+    "overdue": false,
+    "escalation_level": 0,
+    "amount": 900,
+    "merchant": "Gadgets",
+    "location": "Lagos",
+    "score": 90,
+    "account": "fx_user",
+    "user_id": 2,
+    "links": {
+     "alert_id": 1,
+     "transaction_id": 7,
+     "user_id": 2
+    }
+   }
+  ],
+  "clusters": {
+   "available": true,
+   "window_days": 90,
+   "total": 0,
+   "items": []
+  },
+  "activity": [],
+  "flow_7d": [
+   {
+    "day": "2026-10-30",
+    "opened": 0,
+    "resolved": 0
+   },
+   {
+    "day": "2026-10-31",
+    "opened": 0,
+    "resolved": 0
+   },
+   {
+    "day": "2026-11-01",
+    "opened": 0,
+    "resolved": 0
+   },
+   {
+    "day": "2026-11-02",
+    "opened": 0,
+    "resolved": 0
+   },
+   {
+    "day": "2026-11-03",
+    "opened": 0,
+    "resolved": 0
+   },
+   {
+    "day": "2026-11-04",
+    "opened": 0,
+    "resolved": 0
+   },
+   {
+    "day": "2026-11-05",
+    "opened": 1,
+    "resolved": 0
+   }
+  ],
+  "truncated": false
+ }
+}

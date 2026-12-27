@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { Shield, LayoutDashboard, PlusCircle, List, Bell, Scale, BarChart2, Settings, LogOut, Radio, Menu, X, UserCog, Upload, FolderOpen, Network, LineChart, FlaskConical, ShieldQuestion, UserSearch, ClipboardCheck } from 'lucide-react';
+import { Shield, LayoutDashboard, PlusCircle, List, Bell, Scale, BarChart2, Settings, LogOut, Radio, Menu, X, UserCog, Upload, FolderOpen, Network, LineChart, FlaskConical, ShieldQuestion, UserSearch, ClipboardCheck, ListChecks } from 'lucide-react';
 import NotificationBell from './NotificationBell';
 
 export default function Navbar() {
@@ -47,6 +47,9 @@ export default function Navbar() {
       </NavLink>
       {user?.role === 'admin' && (
         <>
+          <NavLink to="/queue" className={navClass} onClick={() => setMobileOpen(false)}>
+            <ListChecks size={16} /> Queue
+          </NavLink>
           <NavLink to="/cases" className={navClass} onClick={() => setMobileOpen(false)}>
             <FolderOpen size={16} /> Cases
           </NavLink>

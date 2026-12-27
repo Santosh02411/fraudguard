@@ -73,3 +73,35 @@ test('an API failure is shown with a retry', async () => {
   fireEvent.click(screen.getByRole('button', { name: /Retry/ }));
   expect(await screen.findByTestId('metric-Precision')).toBeInTheDocument();
 });
+
+test('thin labels show "Not enough labels yet" instead of numbers, and immediate vs delayed evidence are separate', async () => {
+  const thin = m({ reviewed: 6, availability: { precision: { available: false, have: 6, need: 20 }, recall_estimate: { available: false, have: 6, need: 20 }, false_positive_rate_estimate: { available: false, have: 6, need: 20 }, pr_auc: { available: false, have: 6, need: 20 } } });
+  mockGet.mockResolvedValue({ data: report({ overall: thin,
+    immediate: { prediction_volume: 40, ml_scored: 36, hard_rule_overrides: 1, rule_engine_fallbacks: 3, fallback_rate: 0.075, flagged_rate: 0.2, by_risk_level: { high: 4, medium: 6, low: 30 }, note: 'Available immediately.' },
+    delayed: { label_status: 'insufficient', reviewed: 6, floor: 20, note: 'Ground truth arrives late.' },
+    calibration: { status: 'insufficient', detail: 'needs at least 30 reviewed, model-scored alerts (have 6)', caveat: 'Only flagged cases.' } }) });
+  render(<ModelPerformancePage />);
+  const p = await screen.findByTestId('metric-Precision');
+  expect(p).toHaveTextContent('Not enough labels yet');
+  expect(p).toHaveTextContent('Have 6, need at least 20');
+  expect(p).not.toHaveTextContent('75.0%');
+  expect(screen.getByTestId('immediate')).toHaveTextContent('Rule-engine fallbacks');
+  expect(screen.getByTestId('delayed-note')).toHaveTextContent('Only 6 reviewed so far');
+  expect(screen.getByTestId('calibration')).toHaveTextContent(/Not enough labels to judge calibration/);
+});
+
+test('segment filters and a date range are sent to the API and can be cleared', async () => {
+  mockGet.mockResolvedValue({ data: report({ filter_options: { versions: ['v1', 'v2'], categories: ['travel'], card_types: ['credit'], risk_levels: ['low', 'medium', 'high'] } }) });
+  render(<ModelPerformancePage />);
+  await screen.findByTestId('metric-Precision');
+  fireEvent.change(screen.getByLabelText('Model version'), { target: { value: 'v2' } });
+  await waitFor(() => expect(mockGet).toHaveBeenLastCalledWith('/admin/model-performance', { params: expect.objectContaining({ version: 'v2', days: 90 }) }));
+  fireEvent.change(screen.getByLabelText('From'), { target: { value: '2026-10-01' } });
+  await waitFor(() => {
+    const last = mockGet.mock.calls[mockGet.mock.calls.length - 1][1].params;
+    expect(last).toMatchObject({ from: '2026-10-01', version: 'v2' });
+    expect(last.days).toBeUndefined();
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+  await waitFor(() => expect(mockGet.mock.calls[mockGet.mock.calls.length - 1][1].params.version).toBeUndefined());
+});

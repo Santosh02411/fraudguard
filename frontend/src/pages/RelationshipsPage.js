@@ -4,7 +4,7 @@ import { Network } from 'lucide-react';
 import { api } from '../context/AuthContext';
 import PageHeading from '../components/ui/PageHeading';
 import { LoadingState, ErrorState, EmptyState } from '../components/ui/States';
-import RelationshipGraph from '../components/relationships/RelationshipGraph';
+import GraphExplorer from '../components/relationships/GraphExplorer';
 import CreateCaseButton from '../components/cases/CreateCaseButton';
 import { formatDateTime, formatTime } from '../utils/format';
 import { formatCurrency } from '../utils/format';
@@ -40,14 +40,12 @@ function ClusterDetail({ c }) {
 export default function RelationshipsPage() {
   const [params, setParams] = useSearchParams();
   const transactionId = params.get('transactionId');
+  const focusUser = Number(params.get('userId')) || null;
   const [tab, setTab] = useState('clusters');
   const [clusters, setClusters] = useState(null);
   const [signals, setSignals] = useState(null);
   const [selected, setSelected] = useState(null);
-  const [graph, setGraph] = useState(null);
-  const [depth, setDepth] = useState(1);
   const [error, setError] = useState('');
-  const [graphError, setGraphError] = useState('');
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(() => {
@@ -59,13 +57,7 @@ export default function RelationshipsPage() {
   }, []);
   useEffect(() => { load(); }, [load]);
 
-  const loadGraph = useCallback((query) => {
-    setGraphError('');
-    api.get('/relationships/graph', { params: { ...query, depth } }).then((r) => setGraph(r.data)).catch((e) => { setGraph(null); setGraphError(e.response?.data?.error || 'Could not build the graph'); });
-  }, [depth]);
-
-  useEffect(() => { if (transactionId) loadGraph({ transactionId }); }, [transactionId, loadGraph]);
-  useEffect(() => { if (selected && !transactionId) loadGraph({ userId: selected.members[0].user_id }); }, [selected, transactionId, loadGraph]);
+  const seed = transactionId ? { transactionId } : focusUser ? { userId: focusUser } : selected ? { userId: selected.members[0].user_id } : null;
 
   return (
     <div className="space-y-6 animate-page-in">
@@ -75,22 +67,20 @@ export default function RelationshipsPage() {
         {clusters?.suppressed_identifiers && ` Currently ignored as shared infrastructure: ${clusters.suppressed_identifiers.ips} IP(s), ${clusters.suppressed_identifiers.devices} device(s).`}
       </div>
 
-      {transactionId && (
-        <section aria-label="Transaction neighbourhood" className="bg-[#111820] border border-white/10 rounded-xl p-4">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="text-white font-semibold">Around transaction #{transactionId}</h2>
-            <div className="flex items-center gap-2 text-sm"><label htmlFor="depth" className="text-gray-400">Hops</label>
-              <select id="depth" value={depth} onChange={(e) => setDepth(Number(e.target.value))} className="bg-[#0a0f14] border border-white/20 rounded-lg px-2 py-1 text-white"><option value={1}>1</option><option value={2}>2</option></select>
-              <button type="button" className="text-gray-400 underline" onClick={() => { setParams({}); setGraph(null); }}>Close</button></div>
+      {(transactionId || focusUser) && (
+        <section aria-label={transactionId ? 'Transaction neighbourhood' : 'Account neighbourhood'} className="bg-[#111820] border border-white/10 rounded-xl p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-white font-semibold">{transactionId ? `Around transaction #${transactionId}` : `Around account #${focusUser}`}</h2>
+            <button type="button" className="text-sm text-gray-400 underline" onClick={() => setParams({})}>Close</button>
           </div>
-          {graphError && <p role="alert" className="text-red-400 text-sm">{graphError}</p>}
-          {graph && <RelationshipGraph graph={graph} />}
-          {graph?.cluster ? <div className="mt-4"><ClusterDetail c={graph.cluster} /></div> : graph && <p className="text-sm text-gray-400 mt-3">This account is not part of a strongly linked cluster. Dashed lines, if any, are weak leads.</p>}
+          <GraphExplorer seed={seed} caseTitle={transactionId ? `Review around transaction #${transactionId}` : `Review account #${focusUser}`}>
+            {(g) => (g?.cluster ? <div className="mt-2"><ClusterDetail c={g.cluster} /></div> : g && <p className="text-sm text-gray-400">This account is not part of a strongly linked cluster. Dashed lines, if any, are weak leads.</p>)}
+          </GraphExplorer>
           <Link className="text-xs text-cyan-300 hover:underline" to="/relationships">All clusters</Link>
         </section>
       )}
 
-      {!transactionId && (
+      {!transactionId && !focusUser && (
         <>
           <div role="tablist" className="flex gap-2">
             {[['clusters', 'Clusters'], ['small', 'Repeated small transactions']].map(([k, label]) => (
@@ -102,7 +92,7 @@ export default function RelationshipsPage() {
             clusters.clusters.length === 0
               ? <EmptyState icon={Network} title="No clusters" subtitle="No accounts are linked by independent evidence in this window." />
               : (
-                <div className="grid lg:grid-cols-[22rem,1fr] gap-6">
+                <div className="grid lg:grid-cols-[18rem,minmax(0,1fr)] gap-6">
                   <ul className="space-y-2" aria-label="Clusters">
                     {clusters.clusters.map((c) => (
                       <li key={c.cluster_id}>
@@ -117,10 +107,7 @@ export default function RelationshipsPage() {
                     {!selected ? <p className="text-sm text-gray-400">Select a cluster to see its evidence and relationship graph.</p> : (
                       <>
                         <ClusterDetail c={selected} />
-                        <div className="flex items-center gap-2 text-sm"><label htmlFor="depth2" className="text-gray-400">Hops</label>
-                          <select id="depth2" value={depth} onChange={(e) => setDepth(Number(e.target.value))} className="bg-[#0a0f14] border border-white/20 rounded-lg px-2 py-1 text-white"><option value={1}>1</option><option value={2}>2</option></select></div>
-                        {graphError && <p role="alert" className="text-red-400 text-sm">{graphError}</p>}
-                        {graph && <RelationshipGraph graph={graph} />}
+                        <GraphExplorer seed={seed} caseTitle={`Cluster ${selected.cluster_id}: ${selected.size} linked accounts`} />
                       </>)}
                   </div>
                 </div>)

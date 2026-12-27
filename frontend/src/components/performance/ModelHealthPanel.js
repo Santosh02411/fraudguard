@@ -72,7 +72,8 @@ function SettingsEditor({ data, onSaved }) {
   const [note, setNote] = useState('');
   const [err, setErr] = useState('');
   const [ok, setOk] = useState('');
-  useEffect(() => { if (data) setForm({ psi_warn: data.settings.psi_warn, psi_critical: data.settings.psi_critical, score_psi_warn: data.settings.score_psi_warn, score_psi_critical: data.settings.score_psi_critical, missing_rate_warn: data.settings.missing_rate_warn, missing_rate_critical: data.settings.missing_rate_critical }); }, [data]);
+  const [enabled, setEnabled] = useState({});
+  useEffect(() => { if (data) setForm({ psi_warn: data.settings.psi_warn, psi_critical: data.settings.psi_critical, score_psi_warn: data.settings.score_psi_warn, score_psi_critical: data.settings.score_psi_critical, missing_rate_warn: data.settings.missing_rate_warn, missing_rate_critical: data.settings.missing_rate_critical, latency_p95_warn_ms: data.settings.latency_p95_warn_ms, latency_p95_critical_ms: data.settings.latency_p95_critical_ms, failure_rate_warn: data.settings.failure_rate_warn, failure_rate_critical: data.settings.failure_rate_critical, review_backlog_warn: data.settings.review_backlog_warn, review_backlog_critical: data.settings.review_backlog_critical, precision_floor: data.settings.precision_floor }); setEnabled({ ...(data.settings.alerts_enabled || {}) }); }, [data]);
   if (!form) return null;
   const field = (key, label) => (
     <div key={key}><label htmlFor={`st-${key}`} className="block text-xs text-gray-400">{label}</label>
@@ -80,7 +81,7 @@ function SettingsEditor({ data, onSaved }) {
   );
   const save = async () => {
     setErr(''); setOk('');
-    try { await api.put('/model-monitoring/settings', { ...Object.fromEntries(Object.entries(form).map(([k, v]) => [k, Number(v)])), note }); setOk('Thresholds saved.'); setNote(''); onSaved(); } catch (e) { setErr(errText(e, 'Could not save thresholds')); }
+    try { await api.put('/model-monitoring/settings', { ...Object.fromEntries(Object.entries(form).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => [k, Number(v)])), ...(Object.keys(enabled).length ? { alerts_enabled: enabled } : {}), note }); setOk('Thresholds saved.'); setNote(''); onSaved(); } catch (e) { setErr(errText(e, 'Could not save thresholds')); }
   };
   return (
     <details className="bg-[#111820] border border-white/10 rounded-xl p-4">
@@ -89,10 +90,24 @@ function SettingsEditor({ data, onSaved }) {
         {field('psi_warn', 'Feature PSI warn')}{field('psi_critical', 'Feature PSI critical')}
         {field('score_psi_warn', 'Score PSI warn')}{field('score_psi_critical', 'Score PSI critical')}
         {field('missing_rate_warn', 'Missing-input rate warn')}{field('missing_rate_critical', 'Missing-input rate critical')}
+        {field('latency_p95_warn_ms', 'p95 latency warn (ms)')}{field('latency_p95_critical_ms', 'p95 latency critical (ms)')}
+        {field('failure_rate_warn', 'Inference failure rate warn')}{field('failure_rate_critical', 'Inference failure rate critical')}
+        {field('review_backlog_warn', 'Unreviewed >24h warn')}{field('review_backlog_critical', 'Unreviewed >24h critical')}
+        {field('precision_floor', 'Precision floor (0 = off)')}
         <div><label htmlFor="st-note" className="block text-xs text-gray-400">Why (10+ chars)</label>
           <input id="st-note" value={note} onChange={(e) => setNote(e.target.value)} className="bg-[#0a0f14] border border-white/20 rounded-lg px-2 py-1 text-white text-sm" /></div>
         <button type="button" disabled={note.trim().length < 10} onClick={save} className="px-3 py-1.5 rounded-lg bg-white/10 text-white text-sm disabled:opacity-40">Save thresholds</button>
       </div>
+      {Object.keys(enabled).length > 0 && (
+        <fieldset className="mt-3"><legend className="text-xs text-gray-400">Alert types</legend>
+          <div className="flex flex-wrap gap-x-4 gap-y-1 mt-1">
+            {Object.keys(enabled).map((k) => (
+              <label key={k} className="text-sm text-gray-200 flex items-center gap-1"><input type="checkbox" checked={!!enabled[k]} onChange={(e) => setEnabled({ ...enabled, [k]: e.target.checked })} /> {k.replace(/_/g, ' ')}</label>
+            ))}
+          </div>
+          <p className="text-xs text-gray-500 mt-1">Switching a type off also clears any open alert of that type at the next run.</p>
+        </fieldset>
+      )}
       {err && <p role="alert" className="text-sm text-red-400 mt-2">{err}</p>}
       {ok && <p className="text-sm text-green-400 mt-2">{ok}</p>}
       <p className="text-xs text-gray-500 mt-2">PSI guide: under 0.1 little change · 0.1–0.25 moderate · over 0.25 significant. Drift alerts never roll a model back; they ask a person to look.</p>

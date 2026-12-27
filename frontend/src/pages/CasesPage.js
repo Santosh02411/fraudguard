@@ -4,12 +4,15 @@ import { FolderOpen } from 'lucide-react';
 import { api } from '../context/AuthContext';
 import PageHeading from '../components/ui/PageHeading';
 import { LoadingState, ErrorState, EmptyState } from '../components/ui/States';
+import { ageLabel } from '../components/workspace/ui';
 import { CASE_STATUS_LABEL, CASE_STATUS_STYLE, PRIORITY_STYLE, OUTCOME_LABEL } from '../components/cases/caseUi';
 import CreateCaseButton from '../components/cases/CreateCaseButton';
 import { formatDateTime } from '../utils/format';
 import Pagination from '../components/ui/Pagination';
 
 const ids = (s) => [...new Set(s.split(/[\s,]+/).filter(Boolean).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+
+const ageHours = (t) => { const ms = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(String(t)) ? t : `${String(t).replace(' ', 'T')}Z`); return Number.isNaN(ms) ? null : Math.max(0, (Date.now() - ms) / 3600000); };
 
 export default function CasesPage() {
   const [filters, setFilters] = useState({ status: '', priority: '', unassigned: false, q: '' });
@@ -63,7 +66,7 @@ export default function CasesPage() {
           ? <EmptyState icon={FolderOpen} title="No cases match" subtitle="Select related alerts and create a case to start." />
           : (
             <table className="w-full text-sm">
-              <thead><tr className="text-left text-gray-400 text-xs"><th className="p-3">Case</th><th>Status</th><th>Priority</th><th>Assignee</th><th>Alerts</th><th>Txns</th><th>Outcome</th><th>Updated</th></tr></thead>
+              <thead><tr className="text-left text-gray-400 text-xs"><th className="p-3">Case</th><th>Status</th><th>Priority</th><th>Assignee</th><th>Alerts</th><th>Txns</th><th>Outcome</th><th>Age</th><th>Idle</th></tr></thead>
               <tbody>
                 {data.cases.map((c) => (
                   <tr key={c.id} className="border-t border-white/5 text-gray-200">
@@ -72,7 +75,8 @@ export default function CasesPage() {
                     <td><span className={`px-2 py-0.5 rounded text-xs ${PRIORITY_STYLE[c.priority]}`}>{c.priority}</span></td>
                     <td>{c.assignee_username || <span className="text-gray-500">unassigned</span>}</td>
                     <td>{c.alert_count}</td><td>{c.transaction_count}</td><td>{c.outcome ? OUTCOME_LABEL[c.outcome] : '—'}</td>
-                    <td className="text-gray-400">{formatDateTime(c.updated_at)}</td>
+                    <td className="text-gray-400 tabular-nums" title={formatDateTime(c.created_at)}>{ageLabel(ageHours(c.created_at))}</td>
+                    <td className="text-gray-400 tabular-nums" title={formatDateTime(c.updated_at)}>{['closed', 'resolved'].includes(c.status) ? '—' : ageLabel(ageHours(c.updated_at))}</td>
                   </tr>
                 ))}
               </tbody>

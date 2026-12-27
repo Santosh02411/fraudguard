@@ -1,5 +1,6 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import CustomerProfilesPage from './CustomerProfilesPage';
 
 const mockGet = jest.fn();
@@ -16,7 +17,7 @@ beforeEach(() => {
 });
 
 test('lists ranked accounts with the reasons, and opens an explained profile', async () => {
-  render(<CustomerProfilesPage />);
+  render(<MemoryRouter><CustomerProfilesPage /></MemoryRouter>);
   expect(await screen.findByText('alice')).toBeInTheDocument();
   expect(screen.getByText(/does not affect live scoring/)).toBeInTheDocument();
   fireEvent.click(screen.getByText('alice'));
@@ -27,7 +28,7 @@ test('lists ranked accounts with the reasons, and opens an explained profile', a
 });
 
 test('the band filter is sent to the API', async () => {
-  render(<CustomerProfilesPage />);
+  render(<MemoryRouter><CustomerProfilesPage /></MemoryRouter>);
   await screen.findByText('alice');
   fireEvent.change(screen.getByLabelText('Show'), { target: { value: 'high' } });
   await waitFor(() => expect(mockGet).toHaveBeenCalledWith('/customer-profiles', { params: { limit: 50, min_band: 'high' } }));
@@ -35,6 +36,6 @@ test('the band filter is sent to the API', async () => {
 
 test('a load failure is shown with a retry', async () => {
   mockGet.mockRejectedValueOnce({ response: { data: { error: 'boom' } } });
-  render(<CustomerProfilesPage />);
+  render(<MemoryRouter><CustomerProfilesPage /></MemoryRouter>);
   expect(await screen.findByText(/boom/)).toBeInTheDocument();
 });

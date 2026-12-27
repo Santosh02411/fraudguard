@@ -195,8 +195,10 @@ export default function TransactionDetailPage() {
         </div>
 
         {user?.role === 'admin' && (
-          <p className="mb-4 text-sm">
+          <p className="mb-4 text-sm flex flex-wrap gap-x-5 gap-y-1">
+            <Link className="text-cyan-300 hover:underline font-medium" to={`/transactions/${txn.id}/intelligence`}>Full analysis: decision, features, behaviour, timeline →</Link>
             <Link className="text-cyan-300 hover:underline" to={`/relationships?transactionId=${txn.id}`}>Explore related accounts, devices and IPs →</Link>
+            {txn.user_id && <Link className="text-cyan-300 hover:underline" to={`/customer-profiles?user=${txn.user_id}`}>Customer profile →</Link>}
           </p>
         )}
         {user?.role === 'admin' && <DecisionHistoryPanel transactionId={txn.id} />}

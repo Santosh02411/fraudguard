@@ -2,6 +2,8 @@ import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { SocketProvider } from './context/SocketContext';
+import { NotificationProvider } from './context/NotificationContext';
+import { DialogProvider } from './context/DialogContext';
 import Navbar from './components/Navbar';
 import ErrorBoundary from './components/ErrorBoundary';
 import LoginPage from './pages/LoginPage';
@@ -12,12 +14,23 @@ import NewTransactionPage from './pages/NewTransactionPage';
 import BulkImportPage from './pages/BulkImportPage';
 import TransactionsPage from './pages/TransactionsPage';
 import TransactionDetailPage from './pages/TransactionDetailPage';
+import ModelPerformancePage from './pages/ModelPerformancePage';
+import CasesPage from './pages/CasesPage';
+import RuleLabPage from './pages/RuleLabPage';
+import VerificationPage from './pages/VerificationPage';
+import CustomerProfilesPage from './pages/CustomerProfilesPage';
+import FeedbackPage from './pages/FeedbackPage';
+import CaseDetailPage from './pages/CaseDetailPage';
+import RelationshipsPage from './pages/RelationshipsPage';
 import AlertsPage from './pages/AlertsPage';
 import DisputesPage from './pages/DisputesPage';
 import AnalyticsPage from './pages/AnalyticsPage';
 import AdminPage from './pages/AdminPage';
 import LiveFeedPage from './pages/LiveFeedPage';
 import SettingsPage from './pages/SettingsPage';
+import QueuePage from './pages/QueuePage';
+import TransactionIntelligencePage from './pages/TransactionIntelligencePage';
+import TransactionComparePage from './pages/TransactionComparePage';
 
 function PrivateRoute({ children, adminOnly = false }) {
   const { user, loading } = useAuth();
@@ -59,11 +72,22 @@ function AppRoutes() {
       <Route path="/new-transaction" element={<PrivateRoute><Layout><NewTransactionPage /></Layout></PrivateRoute>} />
       <Route path="/bulk-import" element={<PrivateRoute><Layout><BulkImportPage /></Layout></PrivateRoute>} />
       <Route path="/transactions" element={<PrivateRoute><Layout><TransactionsPage /></Layout></PrivateRoute>} />
+      <Route path="/transactions/compare" element={<PrivateRoute adminOnly><Layout><TransactionComparePage /></Layout></PrivateRoute>} />
+      <Route path="/transactions/:id/intelligence" element={<PrivateRoute adminOnly><Layout><TransactionIntelligencePage /></Layout></PrivateRoute>} />
+      <Route path="/queue" element={<PrivateRoute adminOnly><Layout><QueuePage /></Layout></PrivateRoute>} />
       <Route path="/transactions/:id" element={<PrivateRoute><Layout><TransactionDetailPage /></Layout></PrivateRoute>} />
       <Route path="/alerts" element={<PrivateRoute><Layout><AlertsPage /></Layout></PrivateRoute>} />
       <Route path="/disputes" element={<PrivateRoute><Layout><DisputesPage /></Layout></PrivateRoute>} />
       <Route path="/analytics" element={<PrivateRoute><Layout><AnalyticsPage /></Layout></PrivateRoute>} />
       <Route path="/live-feed" element={<PrivateRoute><Layout><LiveFeedPage /></Layout></PrivateRoute>} />
+      <Route path="/customer-profiles" element={<PrivateRoute adminOnly><Layout><CustomerProfilesPage /></Layout></PrivateRoute>} />
+      <Route path="/feedback" element={<PrivateRoute adminOnly><Layout><FeedbackPage /></Layout></PrivateRoute>} />
+      <Route path="/verification" element={<PrivateRoute adminOnly><Layout><VerificationPage /></Layout></PrivateRoute>} />
+      <Route path="/rule-lab" element={<PrivateRoute adminOnly><Layout><RuleLabPage /></Layout></PrivateRoute>} />
+      <Route path="/cases" element={<PrivateRoute adminOnly><Layout><CasesPage /></Layout></PrivateRoute>} />
+      <Route path="/cases/:id" element={<PrivateRoute adminOnly><Layout><CaseDetailPage /></Layout></PrivateRoute>} />
+      <Route path="/relationships" element={<PrivateRoute adminOnly><Layout><RelationshipsPage /></Layout></PrivateRoute>} />
+      <Route path="/model-performance" element={<PrivateRoute adminOnly><Layout><ModelPerformancePage /></Layout></PrivateRoute>} />
       <Route path="/admin" element={<PrivateRoute adminOnly><Layout><AdminPage /></Layout></PrivateRoute>} />
       <Route path="*" element={<Navigate to="/dashboard" replace />} />
     </Routes>
@@ -73,11 +97,15 @@ function AppRoutes() {
 export default function App() {
   return (
     <BrowserRouter>
+      <NotificationProvider>
+      <DialogProvider>
       <AuthProvider>
         <SocketProvider>
           <AppRoutes />
         </SocketProvider>
       </AuthProvider>
+      </DialogProvider>
+      </NotificationProvider>
     </BrowserRouter>
   );
 }

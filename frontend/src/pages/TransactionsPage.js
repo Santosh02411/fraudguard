@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { api } from '../context/AuthContext';
-import { Link } from 'react-router-dom';
-import { Filter, X, List, Download } from 'lucide-react';
+import { api, useAuth } from '../context/AuthContext';
+import { Link, useNavigate } from 'react-router-dom';
+import { Filter, X, List, Download, GitCompare, Microscope } from 'lucide-react';
 import { LoadingState, ErrorState, EmptyState } from '../components/ui/States';
 import { downloadBlobResponse } from '../utils/download';
 import PageHeading from '../components/ui/PageHeading';
@@ -22,6 +22,11 @@ const CATEGORIES = ['grocery', 'food', 'electronics', 'travel', 'entertainment',
  * click-through to the full record (including its SHAP explanation).
  */
 export default function TransactionsPage() {
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'admin';
+  const navigate = useNavigate();
+  const [links, setLinks] = useState({});
+  const [picked, setPicked] = useState([]);
   const [transactions, setTransactions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -42,6 +47,12 @@ export default function TransactionsPage() {
     api.get('/transactions', { params })
       .then(res => {
         setTransactions(res.data.transactions);
+        setPicked([]);
+        // Investigators see which transactions already have an alert or case; this is best-effort context.
+        if (isAdmin && res.data.transactions.length) {
+          api.get('/workspace/transactions/links', { params: { ids: res.data.transactions.map(t => t.id).join(',') } })
+            .then(r => setLinks(r.data.links || {})).catch(() => setLinks({}));
+        } else setLinks({});
         setPageInfo(res.data.pagination);
         setPage(targetPage);
       })
@@ -81,7 +92,7 @@ export default function TransactionsPage() {
   const activeFilterCount = Object.values(filters).filter(Boolean).length;
 
   return (
-    <div className="p-4 sm:p-8 max-w-5xl mx-auto">
+    <div className={`p-4 sm:p-8 ${isAdmin ? "max-w-6xl" : "max-w-5xl"} mx-auto`}>
       <div className="mb-6 sm:mb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <PageHeading icon={List} title="Transactions" subtitle="Search and filter the full transaction history." subtitleClassName="text-gray-400 mt-1 text-sm sm:text-base" />
@@ -105,6 +116,17 @@ export default function TransactionsPage() {
         </div>
       </div>
       {exportError && <p className="text-red-400 text-sm mb-4">{exportError}</p>}
+
+      {isAdmin && picked.length > 0 && (
+        <div role="status" className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-cyan-500/30 bg-cyan-500/5 px-4 py-2 text-sm text-gray-200">
+          {picked.length} selected
+          <button type="button" disabled={picked.length < 2} onClick={() => navigate(`/transactions/compare?ids=${picked.join(',')}`)}
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-700 disabled:opacity-40 text-white">
+            <GitCompare size={14} aria-hidden="true" /> Compare{picked.length < 2 ? ' (pick one more)' : ''}
+          </button>
+          <button type="button" onClick={() => setPicked([])} className="text-gray-400 hover:text-white">Clear</button>
+        </div>
+      )}
 
       {showFilters && (
         <form onSubmit={applyFilters} className="bg-[#111820] border border-white/10 rounded-xl p-4 sm:p-5 mb-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -206,16 +228,24 @@ export default function TransactionsPage() {
               <table className="w-full text-sm">
                 <thead>
                   <tr className="text-left text-gray-400 border-b border-white/10">
+                    {isAdmin && <th scope="col" className="pl-4 sm:pl-6 py-3 font-medium"><span className="sr-only">Select to compare</span></th>}
                     <th className="px-4 sm:px-6 py-3 font-medium">Merchant</th>
                     <th className="px-4 sm:px-6 py-3 font-medium">Category</th>
                     <th className="px-4 sm:px-6 py-3 font-medium">Amount</th>
                     <th className="px-4 sm:px-6 py-3 font-medium">Risk</th>
                     <th className="px-4 sm:px-6 py-3 font-medium">Date</th>
+                    {isAdmin && <th scope="col" className="px-4 sm:px-6 py-3 font-medium">Investigation</th>}
                   </tr>
                 </thead>
                 <tbody>
                   {transactions.map(t => (
                     <tr key={t.id} className="border-b border-white/5 last:border-0 hover:bg-white/5 transition-colors">
+                      {isAdmin && (
+                        <td className="pl-4 sm:pl-6 py-3">
+                          <input type="checkbox" aria-label={`Select transaction ${t.id} to compare`} checked={picked.includes(t.id)}
+                            onChange={() => setPicked(p => (p.includes(t.id) ? p.filter(x => x !== t.id) : p.length >= 4 ? p : [...p, t.id]))} />
+                        </td>
+                      )}
                       <td className="px-4 sm:px-6 py-3">
                         <Link to={`/transactions/${t.id}`} className="text-white hover:text-purple-400 transition-colors">{t.merchant}</Link>
                       </td>
@@ -225,6 +255,15 @@ export default function TransactionsPage() {
                         <DotBadge label={t.risk_level} colorClass={RISK_STYLE[t.risk_level]} dotClass={RISK_DOT[t.risk_level]} />
                       </td>
                       <td className="px-4 sm:px-6 py-3 text-gray-500">{formatDate(t.created_at)}</td>
+                      {isAdmin && (
+                        <td className="px-4 sm:px-6 py-3 whitespace-nowrap">
+                          <span className="inline-flex flex-wrap items-center gap-1.5">
+                            {links[t.id]?.alert && <Link to={`/alerts`} className="text-xs rounded px-1.5 py-0.5 bg-red-500/10 text-red-300 border border-red-500/30">Alert #{links[t.id].alert.id}{links[t.id].alert.resolved ? ' ✓' : ''}</Link>}
+                            {(links[t.id]?.case_ids || []).map(cid => <Link key={cid} to={`/cases/${cid}`} className="text-xs rounded px-1.5 py-0.5 bg-cyan-500/10 text-cyan-300 border border-cyan-500/30">Case #{cid}</Link>)}
+                            <Link to={`/transactions/${t.id}/intelligence`} className="inline-flex items-center gap-1 text-xs text-gray-300 hover:text-white" aria-label={`Analyse transaction ${t.id}`}><Microscope size={13} aria-hidden="true" /> Analyse</Link>
+                          </span>
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>

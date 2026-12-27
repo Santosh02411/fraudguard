@@ -59,7 +59,8 @@ export default function FraudScoreExplanation({ analysis }) {
         <BrainCircuit size={15} className="text-purple-400" /> Fraud Score Explanation
       </div>
       <p className="text-gray-500 text-xs mb-3">
-        SHAP contribution of each signal to this transaction's model score. Red pushes toward fraud, green pushes toward safe.
+        Model interpretation: how much each of the {data.length} largest signals moved this transaction's model score (SHAP). Red moved it toward fraud, green toward safe.
+        Only the top few are shown, and this describes the model, not the customer. It is not evidence that fraud occurred.
       </p>
       <ChartFrame label="Fraud score explanation" summary={`Largest contributions to the model score: ${data.slice(0, 5).map((d) => `${d.feature || d.name} ${d.shap_value > 0 ? 'raises' : 'lowers'} the risk (${d.shap_value.toFixed(2)})`).join('; ')}.`}>
       <ResponsiveContainer width="100%" height={Math.max(data.length * 34, 90)}>

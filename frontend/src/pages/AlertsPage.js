@@ -567,6 +567,7 @@ export default function AlertsPage() {
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-3 min-w-0 sm:shrink-0 pl-14 sm:pl-0">
+                    {user?.role === 'admin' && <Link to={`/transactions/${alertItem.transaction_id}/intelligence`} className="text-xs text-cyan-300 hover:underline" aria-label={`Analyse transaction ${alertItem.transaction_id}`}>Analyse</Link>}
                     <Link to={`/transactions/${alertItem.transaction_id}`} className="text-right hover:underline transition-colors">
                       <span className="text-white font-semibold tabular-nums block">{formatCurrency(alertItem.amount)}</span>
                       <span className="text-gray-400 text-xs">{alertItem.merchant}</span>

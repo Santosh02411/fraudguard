@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { UserSearch } from 'lucide-react';
 import { api } from '../context/AuthContext';
 import PageHeading from '../components/ui/PageHeading';
@@ -57,7 +58,8 @@ export default function CustomerProfilesPage() {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [minBand, setMinBand] = useState('');
-  const [selected, setSelected] = useState(null);
+  const [searchParams] = useSearchParams();
+  const [selected, setSelected] = useState(() => { const u = Number(searchParams.get('user')); return Number.isInteger(u) && u > 0 ? u : null; });
 
   const load = useCallback(async () => {
     setError('');
