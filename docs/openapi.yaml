@@ -141,6 +141,22 @@ paths:
     get: { summary: Open monitoring alerts, responses: { "200": { description: OK } } }
   /model-monitoring/alerts/{id}/acknowledge:
     post: { summary: Acknowledge an alert, responses: { "200": { description: OK } } }
+  /model-monitoring/performance-history:
+    get:
+      summary: Persistent performance history (rows with too few labels carry null metrics)
+      parameters:
+        - { name: window, in: query, schema: { type: string, enum: ['7d', '30d', '90d'], default: '30d' } }
+        - { name: dim, in: query, schema: { type: string, enum: [all, category, risk_level], default: all } }
+        - { name: value, in: query, schema: { type: string, default: all } }
+        - { name: version, in: query, schema: { type: string } }
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+      responses: { "200": { description: OK } }
+  /model-monitoring/comparison:
+    get:
+      summary: Incumbent vs shadow challenger judged on the same transactions against analyst verdicts
+      parameters: [{ name: days, in: query, schema: { type: integer, minimum: 7, maximum: 180, default: 30 } }]
+      responses: { "200": { description: OK } }
   /model-monitoring/run:
     post: { summary: Run the monitor now, responses: { "200": { description: OK } } }
   /model-monitoring/settings:
@@ -1550,8 +1566,58 @@ paths:
         - { name: days, in: query, schema: { type: integer, minimum: 7, maximum: 365, default: 90 } }
         - { name: maturity_days, in: query, schema: { type: integer, minimum: 1, maximum: 180, default: 30 } }
         - { name: format, in: query, schema: { type: string, enum: [json, csv], default: json } }
-      responses: { "200": { description: Report (JSON or CSV) } }
+        - { name: from, in: query, schema: { type: string, format: date }, description: Explicit range start (overrides days) }
+        - { name: to, in: query, schema: { type: string, format: date } }
+        - { name: version, in: query, schema: { type: string } }
+        - { name: category, in: query, schema: { type: string } }
+        - { name: risk_level, in: query, schema: { type: string, enum: [low, medium, high] } }
+        - { name: card_type, in: query, schema: { type: string } }
+      responses: { "200": { description: "Report with separate `immediate` (no labels) and `delayed` (ground truth) evidence, `calibration` and per-metric `availability`" } }
 
+  /workspace/overview:
+    get:
+      tags: [Cases]
+      summary: Investigation overview (admin)
+      description: Pressure counts, urgent cases, unresolved high-risk alerts, relationship clusters (review priorities, not findings), recent investigator activity and a 7-day opened/resolved flow, all computed from live data.
+      responses:
+        '200': { description: Overview }
+        '403': { description: Admin only }
+  /workspace/queue:
+    get:
+      tags: [Cases]
+      summary: Investigation queue (admin)
+      description: Open cases plus unresolved alerts that are not already in an open case, ordered by priority, overdue, escalation and age. Filters - priority, type, assignee, mine, page, limit.
+      responses:
+        '200': { description: Queue page with counts }
+        '403': { description: Admin only }
+  /workspace/transactions/links:
+    get:
+      tags: [Cases]
+      summary: Alert and case links for up to 100 transactions (admin)
+      parameters:
+        - { name: ids, in: query, required: true, schema: { type: string, example: '1,2,3' } }
+      responses:
+        '200': { description: Map of transaction id to alert and case ids }
+  /workspace/transactions/compare:
+    get:
+      tags: [Cases]
+      summary: Compare 2-4 transactions side by side (admin)
+      description: Columns are labelled by recorded analyst outcome, not model score. Feature cells are blank where no decision snapshot was captured.
+      parameters:
+        - { name: ids, in: query, required: true, schema: { type: string, example: '12,7' } }
+      responses:
+        '200': { description: Comparison }
+        '404': { description: A transaction was not found }
+  /workspace/transactions/{id}/intelligence:
+    get:
+      tags: [Cases]
+      summary: Transaction intelligence view (admin)
+      description: Decision record, separate ML / rule / fallback explanations, captured features, behaviour against the account's own history, timeline, and related alert, cases, device, IP and cluster. Every section carries a provenance label.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: Intelligence view }
+        '404': { description: Not found }
   /investigations:
     get:
       tags: [Cases]
@@ -1665,10 +1731,23 @@ paths:
       tags: [Relationships]
       summary: Expand from a transaction or account (1-2 hops); audited
       parameters:
-        - { name: transactionId, in: query, schema: { type: integer } }
+        - { name: transactionId, in: query, schema: { type: integer }, description: Exactly one of transactionId / userId / nodeId }
         - { name: userId, in: query, schema: { type: integer } }
+        - { name: nodeId, in: query, schema: { type: string }, description: "Expand from a node id (u1, t5, k2, i:<hash>, d:<hash>, m:<merchant>)" }
         - { name: depth, in: query, schema: { type: integer, minimum: 1, maximum: 2, default: 1 } }
-      responses: { "200": { description: Nodes and edges }, "404": { description: Not found } }
+        - { name: types, in: query, schema: { type: string }, description: Comma list of node types }
+        - { name: relTypes, in: query, schema: { type: string }, description: Comma list of relationship types }
+        - { name: minRisk, in: query, schema: { type: string, enum: [low, medium, high] } }
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+        - { name: caseStatus, in: query, schema: { type: string, enum: [open, closed, none] } }
+      responses: { "200": { description: Nodes, edges (standing confirmed / near_confirmed / suspected / lead / fact), hidden counts, cautions }, "404": { description: Not found } }
+  /relationships/node:
+    get:
+      tags: [Relationships]
+      summary: Details and evidence for one graph node; audited
+      parameters: [{ name: id, in: query, required: true, schema: { type: string } }]
+      responses: { "200": { description: Node details, evidence, caveats }, "404": { description: Not found } }
 
   /alerts/{id}/resolve:
     patch:
