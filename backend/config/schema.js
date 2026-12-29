@@ -668,9 +668,14 @@ const POSTGRES_SCHEMA = `
 
 let initialized = false;
 
-async function initSchema() {
-  if (initialized) return;
-
+/**
+ * The schema as it stood when versioned migrations were introduced. It is
+ * idempotent (CREATE IF NOT EXISTS / add-column-if-missing), so it both builds
+ * a fresh database and adopts an existing one. It is FROZEN: it is run only by
+ * migration 0001. Every later schema change is a new numbered file in
+ * migrations/, never an edit here.
+ */
+async function applyBaselineSchema() {
   await db.exec(db.dialect === 'postgres' ? POSTGRES_SCHEMA : SQLITE_SCHEMA);
 
   if (db.dialect === 'postgres') {
@@ -787,6 +792,18 @@ async function initSchema() {
   await require('./feedbackSchema').initFeedbackSchema();
   await require('./outboxSchema').initOutboxSchema();
   await require('./performanceSchema').initPerformanceSchema();
+}
+
+async function initSchema() {
+  if (initialized) return;
+
+  if (config.autoMigrate) {
+    await require('./migrator').migrate();
+  } else {
+    // Release pipelines run `npm run migrate` as a separate step; the app then
+    // refuses to start against a database that is behind (or ahead of) the code.
+    await require('./migrator').assertUpToDate();
+  }
 
   const admin = await db.get('SELECT id FROM users WHERE username = ?', ['admin']);
   if (!admin) {
@@ -822,4 +839,4 @@ async function initSchema() {
   logger.info('Database ready', { dialect: db.dialect, env: config.env });
 }
 
-module.exports = { initSchema };
+module.exports = { initSchema, applyBaselineSchema };

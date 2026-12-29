@@ -38,6 +38,33 @@ const SQLITE_DDL = `
     ops TEXT,
     quality TEXT
   );
+  -- Durable history of label-based performance and prediction activity, one row per (run x version x window x segment).
+  -- Metrics that lacked enough labels are stored as NULL with labels_sufficient = 0, never as a misleading number.
+  CREATE TABLE IF NOT EXISTS model_performance_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    model_version TEXT NOT NULL,
+    window_label TEXT NOT NULL,
+    window_start TEXT NOT NULL,
+    window_end TEXT NOT NULL,
+    segment_dim TEXT NOT NULL,
+    segment_value TEXT NOT NULL,
+    prediction_volume INTEGER NOT NULL,
+    flagged INTEGER NOT NULL,
+    reviewed INTEGER NOT NULL,
+    unreviewed INTEGER NOT NULL,
+    confirmed_fraud INTEGER NOT NULL,
+    false_positives INTEGER NOT NULL,
+    missed_candidates INTEGER NOT NULL,
+    labels_sufficient INTEGER NOT NULL,
+    precision_value REAL,
+    recall_estimate REAL,
+    false_positive_rate_estimate REAL,
+    pr_auc_reviewed_only REAL,
+    brier REAL,
+    ece REAL,
+    details TEXT
+  );
   CREATE TABLE IF NOT EXISTS monitoring_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL,
@@ -53,6 +80,8 @@ async function initMonitoringSchema() {
   await db.exec('CREATE INDEX IF NOT EXISTS idx_inference_log_version ON model_inference_log(model_version, created_at)');
   await db.exec('CREATE INDEX IF NOT EXISTS idx_drift_snapshots_scope ON drift_snapshots(window_label, segment_dim, segment_value, id)');
   await db.exec('CREATE INDEX IF NOT EXISTS idx_drift_snapshots_time ON drift_snapshots(created_at)');
+  await db.exec('CREATE INDEX IF NOT EXISTS idx_perf_history_scope ON model_performance_history(model_version, window_label, segment_dim, segment_value, id)');
+  await db.exec('CREATE INDEX IF NOT EXISTS idx_perf_history_time ON model_performance_history(created_at)');
   // alert lifecycle on the EXISTING model_health_events table (one alert store, not a second one)
   await addColumn('model_health_events', 'scope', 'TEXT');
   await addColumn('model_health_events', 'kind', 'TEXT');

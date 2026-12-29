@@ -35,6 +35,9 @@ const envSchema = z.object({
   DATABASE_URL: z.string().min(1).optional(),
   DB_POOL_MAX: z.coerce.number().int().positive().default(10),
   ML_SERVICE_URL: z.string().min(1).default('http://localhost:8001'),
+  // Optional: when the ML service runs as separate predict and admin processes (ML_ROLE), admin/retraining calls go here.
+  ML_ADMIN_SERVICE_URL: z.string().min(1).optional(),
+  AUTO_MIGRATE: z.enum(['true', 'false']).optional(),
   ML_SERVICE_TIMEOUT_MS: z.coerce.number().int().positive().default(2000),
   // Backend -> ML service credentials (see ml_service/utils/auth.py).
   // Two separate keys: the service key lets the backend score
@@ -221,6 +224,17 @@ if (isStaging || isProd) {
   if (isProd && parsed.MODEL_CHANGE_ALLOW_SELF_APPROVAL === 'true') {
     problems.push('MODEL_CHANGE_ALLOW_SELF_APPROVAL must not be true in production — model changes need a second person (four-eyes)');
   }
+  // --- Transport: browsers must be sent to https origins only ---
+  const badOrigins = (parsed.CORS_ALLOWED_ORIGINS || '').split(',').map((o) => o.trim()).filter(Boolean)
+    .filter((o) => o === '*' || !/^https:\/\/[^/*]+$/.test(o) || /^https:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(o));
+  if (badOrigins.length) problems.push(`CORS_ALLOWED_ORIGINS must be exact https origins without wildcards, paths or localhost in staging/production (offending: ${badOrigins.join(', ')})`);
+  if (!/^https:\/\/[^/]+$/.test(parsed.FRONTEND_URL) || /localhost|127\.0\.0\.1/.test(parsed.FRONTEND_URL)) {
+    problems.push('FRONTEND_URL must be the deployed frontend https origin in staging/production (emailed links are built from it)');
+  }
+  // Template placeholders must be replaced, not shipped (see environments/*.env.example).
+  for (const k of ['JWT_SECRET', 'ML_SERVICE_API_KEY', 'ML_ADMIN_API_KEY', 'ADMIN_PASSWORD', 'DATABASE_URL']) {
+    if (/change-?me|replace-?me/i.test(parsed[k] || '')) problems.push(`${k} still contains a template placeholder; set a real value`);
+  }
   // --- ML service: authenticated, never the localhost default ---
   if (!process.env.ML_SERVICE_URL) {
     problems.push('ML_SERVICE_URL must be set explicitly in staging/production (no localhost default) — and the ML service should be reachable only on a private network');
@@ -271,6 +285,9 @@ module.exports = {
   databaseUrl: parsed.DATABASE_URL,
   dbPoolMax: parsed.DB_POOL_MAX,
   mlServiceUrl: parsed.ML_SERVICE_URL,
+  mlAdminServiceUrl: parsed.ML_ADMIN_SERVICE_URL || parsed.ML_SERVICE_URL,
+  // Apply pending migrations at boot. Default on (single-instance deploys); set false when a release step runs `npm run migrate`.
+  autoMigrate: parsed.AUTO_MIGRATE ? parsed.AUTO_MIGRATE === 'true' : true,
   mlServiceTimeoutMs: parsed.ML_SERVICE_TIMEOUT_MS,
   mlServiceApiKey: parsed.ML_SERVICE_API_KEY || null,
   mlAdminApiKey: parsed.ML_ADMIN_API_KEY || null,
