@@ -1,3 +1,4 @@
+const { containsCi } = require('./sqlHelpers');
 const db = require('../config/database');
 const alertCase = require('./alertCaseRepository');
 
@@ -28,8 +29,9 @@ function buildFilterClause(filters, baseConditions, baseParams) {
     params.push(filters.riskLevel);
   }
   if (filters.merchant) {
-    conditions.push('t.merchant LIKE ?');
-    params.push(`%${filters.merchant}%`);
+    const m = containsCi('t.merchant', filters.merchant);
+    conditions.push(m.sql);
+    params.push(m.param);
   }
   if (filters.dateFrom) {
     conditions.push('a.created_at >= ?');

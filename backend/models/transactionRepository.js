@@ -1,3 +1,4 @@
+const { containsCi } = require('./sqlHelpers');
 const db = require('../config/database');
 
 function parseRow(t) {
@@ -22,8 +23,9 @@ function buildFilterClause(filters, baseConditions, baseParams, alias = '') {
   const params = [...baseParams];
 
   if (filters.merchant) {
-    conditions.push(`${col('merchant')} LIKE ?`);
-    params.push(`%${filters.merchant}%`);
+    const m = containsCi(col('merchant'), filters.merchant);
+    conditions.push(m.sql);
+    params.push(m.param);
   }
   if (filters.category) {
     conditions.push(`${col('category')} = ?`);

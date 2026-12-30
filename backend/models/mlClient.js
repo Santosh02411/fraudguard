@@ -15,6 +15,7 @@
 
 const { haversineKm } = require('./geo');
 const config = require('../config/env');
+const { sanitizePayload } = require('./mlPayload');
 
 const ML_SERVICE_URL = config.mlServiceUrl;
 const ML_TIMEOUT_MS = config.mlServiceTimeoutMs;
@@ -82,8 +83,9 @@ function buildFeaturePayload(txn, recentTxns, referenceTime) {
     ip_status = 'new';
   }
 
-  const hour = now.getHours();
-  const day_of_week = now.getDay();
+  // UTC on purpose: the server's local timezone must not change what the model sees (training data is timezone-free).
+  const hour = now.getUTCHours();
+  const day_of_week = now.getUTCDay();
 
   return {
     amount: txn.amount,
@@ -124,7 +126,7 @@ function mostCommon(arr) {
   return best;
 }
 
-/** An Error carrying a machine-readable failure class: timeout | unreachable | http_error | invalid_score. */
+/** An Error carrying a machine-readable failure class: timeout | unreachable | http_error | invalid_input | invalid_score. */
 function mlError(message, kind) {
   const e = new Error(message);
   e.kind = kind;
@@ -137,7 +139,8 @@ function mlError(message, kind) {
  */
 async function scoreWithML(txn, recentTxns, referenceTime, policy, featurePayload) {
   // `featurePayload` lets a RESCORE send the exact stored feature snapshot instead of re-deriving it.
-  const payload = featurePayload || buildFeaturePayload(txn, recentTxns, referenceTime);
+  // Sanitised against the shared contract: invalid required inputs throw 'invalid_input' BEFORE any network call.
+  const { payload, repairs } = sanitizePayload(featurePayload || buildFeaturePayload(txn, recentTxns, referenceTime));
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), ML_TIMEOUT_MS);
@@ -157,6 +160,11 @@ async function scoreWithML(txn, recentTxns, referenceTime, policy, featurePayloa
       signal: controller.signal,
     });
 
+    if (response.status === 422) {
+      // The service rejected our payload as invalid. That is a bug on our side (or a corrupt snapshot), not an ML outage:
+      // it is reported separately so it is not mistaken for the model being down.
+      throw mlError('ML service rejected the request as invalid input', 'invalid_input');
+    }
     if (!response.ok) {
       throw mlError(`ML service responded with status ${response.status}`, 'http_error');
     }
@@ -187,6 +195,10 @@ async function scoreWithML(txn, recentTxns, referenceTime, policy, featurePayloa
       // The exact feature payload the model scored — the hybrid layer's
       // calibration guard (fraudEngine.js) reads amount/geo outliers from it.
       features: payload,
+      // Inputs the backend repaired (defaulted / clamped / dropped) before sending; [] when the payload was clean.
+      payload_repairs: repairs,
+      // Structured model attribution from the ML service (SHAP of the RAW model output, not proof of fraud).
+      ml_explanation: result.explanation && typeof result.explanation === 'object' ? result.explanation : null,
       // What the model silently filled in: inputs the caller did not send (schema defaults were used) and categorical
       // values it never saw in training. Persisted by services/inferenceLog.js for the monitoring views.
       feature_quality: result.feature_quality && typeof result.feature_quality === 'object' ? result.feature_quality : null,

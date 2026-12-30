@@ -224,7 +224,9 @@ async function analyzeTransactionHybrid(txn, recentTxns = [], dynamicBlacklist =
     ml_latency_ms: mlLatencyMs,
     ml_error: mlError,
     ml_error_kind: mlErrorKind,
-    ml_feature_quality: mlResult?.feature_quality || null,
+    // ML-side quality plus what THIS backend repaired before sending (defaulted/clamped/dropped inputs).
+    ml_feature_quality: mlResult ? { ...(mlResult.feature_quality || {}), payload_repairs: mlResult.payload_repairs || [] } : null,
+    ml_explanation: mlResult?.ml_explanation || null,
     shadow: mlResult?.shadow || null,
     // Evidence for the decision audit trail (services/decisionSnapshot.js):
     feature_snapshot: featurePayload,
