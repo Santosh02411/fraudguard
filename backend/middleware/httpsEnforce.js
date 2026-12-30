@@ -15,6 +15,10 @@ const config = require('../config/env');
 function httpsEnforce(req, res, next) {
   if (!(config.isStaging || config.isProd)) return next();
   if (req.secure) return next();
+  // Platform and container health probes call the instance directly over plain HTTP (no proxy, so no
+  // X-Forwarded-Proto). Redirecting them to https would mark a healthy instance as down. These endpoints
+  // expose no data beyond status, so they are exempt (GET/HEAD only).
+  if ((req.method === 'GET' || req.method === 'HEAD') && /^\/api(\/v1)?\/health(\/(live|ready))?\/?$/.test(req.path)) return next();
 
   // Browsers can safely be redirected for GET/HEAD; for anything with a
   // body (POST/PATCH/etc.) a redirect would silently drop or mangle it
