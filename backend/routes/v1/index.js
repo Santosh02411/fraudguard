@@ -8,6 +8,7 @@ router.use('/transactions', require('../transactions'));
 router.use('/alerts', require('../alerts'));
 router.use('/admin', require('../admin'));
 router.use('/investigations', require('../investigations'));
+router.use('/workspace', require('../workspace'));
 router.use('/model-monitoring', require('../modelMonitoring'));
 router.use('/verification', require('../verification'));
 router.use('/rule-proposals', require('../ruleProposals'));
