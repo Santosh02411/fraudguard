@@ -25,6 +25,7 @@ const modelChangeRepository = require('../models/modelChangeRepository');
 const modelHealthService = require('../services/modelHealthService');
 const modelEvaluationService = require('../services/modelEvaluationService');
 const modelPerformance = require('../services/modelPerformanceService');
+const monitoringSettings = require('../services/monitoringSettings');
 
 // All admin routes require auth + admin role
 router.use(authMiddleware, adminMiddleware);
@@ -278,8 +279,9 @@ router.get('/alerts/:id/sar-report', validate({ params: adminSchemas.idParam, qu
 // the unreviewed-prediction backlog. See services/modelPerformanceService.js
 // for exactly what each label source can and cannot tell us.
 router.get('/model-performance', validate({ query: adminSchemas.modelPerformanceQuery }), asyncHandler(async (req, res) => {
-  const { days, maturity_days: maturityDays, format } = req.query;
-  const rep = await modelPerformance.report({ days, maturityDays });
+  const { days, maturity_days: maturityDays, format, from, to, version, category, risk_level: riskLevel, card_type: cardType } = req.query;
+  const { settings } = await monitoringSettings.get();
+  const rep = await modelPerformance.report({ days, maturityDays, from, to, version, category, riskLevel, cardType, minReviewed: settings.min_reviewed_for_quality });
   if (format === 'csv') {
     audit({ req, userId: req.user.id, username: req.user.username, action: 'model_performance.export', outcome: 'success', details: { days, maturityDays, format } });
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');

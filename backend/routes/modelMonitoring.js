@@ -22,6 +22,16 @@ router.get('/snapshots', validate({ query: schemas.snapshotsQuery }), asyncHandl
 
 router.get('/segments', validate({ query: schemas.segmentsQuery }), asyncHandler(async (req, res) => res.json({ window: req.query.window, segments: await service.segments(req.query.window) })));
 
+// Persistent performance history (written by every monitoring run). Rows with too few labels carry NULL metrics.
+router.get('/performance-history', validate({ query: schemas.perfHistoryQuery }), asyncHandler(async (req, res) => {
+  res.json({
+    history: await service.performanceHistory(req.query),
+    interpretation: 'Each point is what the labels known AT THAT RUN showed; later verdicts can change what the same window would show today. Points with insufficient labels carry no precision/recall.',
+  });
+}));
+
+router.get('/comparison', validate({ query: schemas.comparisonQuery }), asyncHandler(async (req, res) => res.json(await service.comparison({ days: req.query.days }))));
+
 router.get('/alerts', validate({ query: schemas.alertsQuery }), asyncHandler(async (req, res) => {
   res.json({ alerts: await service.openAlerts({ includeResolved: req.query.state === 'all', limit: req.query.limit }), interpretation: service.INTERPRETATION });
 }));
@@ -42,7 +52,7 @@ router.get('/settings', asyncHandler(async (req, res) => {
 router.put('/settings', validate({ body: schemas.settingsBody }), asyncHandler(async (req, res) => {
   const { note, ...patch } = req.body;
   const current = await settingsService.get();
-  const next = { ...current.settings, ...patch };
+  const next = { ...current.settings, ...patch, alerts_enabled: { ...current.settings.alerts_enabled, ...(patch.alerts_enabled || {}) } };
   const problems = settingsService.validate(next);
   if (problems.length) throw AppError.badRequest('Invalid monitoring settings', problems);
   await settingsService.save(next, req.user.id);

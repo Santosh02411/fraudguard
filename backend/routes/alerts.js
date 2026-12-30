@@ -161,11 +161,13 @@ router.get('/:id/explanation', authMiddleware, validate({ params: alertSchemas.r
     throw AppError.forbidden('Not authorized');
   }
 
+  const txn = transactionRepository.parseRow(alert); // JSON-parses fraud_reasons/shap_explanation/hard_flag_triggered
+  // Structured details are deterministic and cheap, so they are always rebuilt from the persisted decision fields.
+  const details = explanationService.structuredExplanation(txn);
   if (alert.plain_language_explanation) {
-    return res.json({ explanation: alert.plain_language_explanation, cached: true });
+    return res.json({ explanation: alert.plain_language_explanation, cached: true, details });
   }
 
-  const txn = transactionRepository.parseRow(alert); // JSON-parses fraud_reasons/shap_explanation/hard_flag_triggered
   const { text, source } = await explanationService.generateExplanation(txn);
   await transactionRepository.savePlainLanguageExplanation(alert.transaction_id, text);
 
@@ -175,7 +177,7 @@ router.get('/:id/explanation', authMiddleware, validate({ params: alertSchemas.r
     details: { source }, // 'llm' or 'template' — worth tracking since one of these costs money
   });
 
-  res.json({ explanation: text, cached: false });
+  res.json({ explanation: text, cached: false, details });
 }));
 
 // PATCH /api/alerts/:id/resolve - resolve an alert with an analyst
