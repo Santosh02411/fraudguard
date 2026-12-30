@@ -138,7 +138,14 @@ const modelPerformanceQuery = z.object({
   days: z.coerce.number().int().min(7).max(365).default(90),
   maturity_days: z.coerce.number().int().min(1).max(180).default(30),
   format: z.enum(['json', 'csv']).default('json'),
-});
+  // Optional explicit range (overrides `days`) and segment filters.
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}/, 'from must be a date (YYYY-MM-DD)').max(40).optional(),
+  to: z.string().regex(/^\d{4}-\d{2}-\d{2}/, 'to must be a date (YYYY-MM-DD)').max(40).optional(),
+  version: z.string().trim().min(1).max(60).optional(),
+  category: z.string().trim().min(1).max(60).optional(),
+  risk_level: z.enum(['low', 'medium', 'high']).optional(),
+  card_type: z.string().trim().min(1).max(30).optional(),
+}).refine((q) => !(q.from && q.to) || q.from <= q.to, { message: 'from must not be after to', path: ['from'] });
 
 const rescoreBody = z.object({
   reason: z.string().trim().min(10, 'Give a reason (at least 10 characters)').max(500),

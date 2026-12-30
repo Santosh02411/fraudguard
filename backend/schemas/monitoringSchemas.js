@@ -10,6 +10,10 @@ const settingsBody = z.object({
   min_samples_overall: num.optional(), min_samples_segment: num.optional(), min_reviewed_for_quality: num.optional(),
   quality_decline_confidence: z.boolean().optional(),
   max_segments_per_dimension: num.optional(),
+  latency_p95_warn_ms: num.optional(), latency_p95_critical_ms: num.optional(),
+  failure_rate_warn: num.optional(), failure_rate_critical: num.optional(),
+  review_backlog_warn: num.optional(), review_backlog_critical: num.optional(), precision_floor: num.optional(),
+  alerts_enabled: z.record(z.string(), z.boolean()).optional(),
   note: z.string().trim().min(10, 'Explain the change (at least 10 characters)').max(500),
 }).strict();
 const snapshotsQuery = z.object({
@@ -22,6 +26,16 @@ const segmentsQuery = z.object({ window: z.string().regex(/^\d+[hd]$/) });
 const alertsQuery = z.object({ state: z.enum(['open', 'all']).default('open'), limit: z.coerce.number().int().min(1).max(200).default(50) });
 const idParams = z.object({ id: z.coerce.number().int().positive() });
 const ackBody = z.object({ note: z.string().trim().min(5, 'Add a short note (at least 5 characters)').max(500) });
+const perfHistoryQuery = z.object({
+  window: z.enum(['7d', '30d', '90d']).default('30d'),
+  dim: z.enum(['all', 'category', 'risk_level']).default('all'),
+  value: z.string().min(1).max(100).default('all'),
+  version: z.string().trim().min(1).max(60).optional(),
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}/).max(40).optional(),
+  to: z.string().regex(/^\d{4}-\d{2}-\d{2}/).max(40).optional(),
+  limit: z.coerce.number().int().min(1).max(500).default(200),
+});
+const comparisonQuery = z.object({ days: z.coerce.number().int().min(7).max(180).default(30) });
 const opsQuery = z.object({ hours: z.coerce.number().int().min(1).max(720).default(24) });
 
-module.exports = { settingsBody, snapshotsQuery, segmentsQuery, alertsQuery, idParams, ackBody, opsQuery };
+module.exports = { settingsBody, snapshotsQuery, segmentsQuery, alertsQuery, idParams, ackBody, opsQuery, perfHistoryQuery, comparisonQuery };
