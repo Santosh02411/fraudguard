@@ -130,7 +130,7 @@ describe('failure handling', () => {
   });
 });
 
-const PAGES = ['/dashboard', '/alerts', '/transactions', '/cases', '/disputes', '/analytics', '/feedback', '/customer-profiles', '/settings', '/admin'];
+const PAGES = ['/dashboard', '/alerts', '/transactions', '/queue', '/cases', '/transactions/1/intelligence', '/transactions/compare?ids=1,2', '/disputes', '/analytics', '/feedback', '/customer-profiles', '/settings', '/admin'];
 
 describe('small screens', () => {
   test('no page scrolls sideways at phone width, and the main content is reachable', async () => {
