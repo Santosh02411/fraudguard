@@ -1,0 +1,146 @@
+{
+ "note": "Golden cross-language parity cases. Node buildFeaturePayload(txn, history, referenceTime) must equal `payload`; Python engineer_features(payload) must equal `engineered` (ml_service/tests/test_ml_reliability.py).",
+ "referenceTime": "2026-03-04T15:30:00.000Z",
+ "cases": [
+  {
+   "name": "no history",
+   "txn": {
+    "amount": 120.5,
+    "category": "grocery",
+    "location": "New York, US",
+    "card_type": "debit",
+    "merchant": "FreshMart",
+    "device_fingerprint": "d1",
+    "ip_address": "1.2.3.4"
+   },
+   "history": [],
+   "payload": {
+    "amount": 120.5,
+    "category": "grocery",
+    "location": "New York, US",
+    "card_type": "debit",
+    "hour": 15,
+    "day_of_week": 3,
+    "distance_from_home": 0,
+    "geo_distance_from_last_km": 0,
+    "time_since_last_transaction_minutes": 1440,
+    "ratio_to_median_purchase_price": 1,
+    "spending_zscore": 0,
+    "repeat_retailer": 0,
+    "used_chip": 0,
+    "used_pin_number": 0,
+    "online_order": 1,
+    "velocity_last_hour": 0,
+    "is_new_device": 1,
+    "ip_status": "known"
+   }
+  },
+  {
+   "name": "busy history, new device and ip, far location",
+   "txn": {
+    "amount": 2400,
+    "category": "electronics",
+    "location": "Lagos, NG",
+    "card_type": "credit",
+    "merchant": "GadgetHub",
+    "device_fingerprint": "dNEW",
+    "ip_address": "9.9.9.9"
+   },
+   "history": [
+    {
+     "amount": 40,
+     "location": "New York, US",
+     "merchant": "FreshMart",
+     "device_fingerprint": "d1",
+     "ip_address": "1.2.3.4",
+     "minutes_ago": 5
+    },
+    {
+     "amount": 55,
+     "location": "New York, US",
+     "merchant": "FreshMart",
+     "device_fingerprint": "d1",
+     "ip_address": "1.2.3.4",
+     "minutes_ago": 20
+    },
+    {
+     "amount": 35,
+     "location": "New York, US",
+     "merchant": "CoffeeCo",
+     "device_fingerprint": "d1",
+     "ip_address": "1.2.3.4",
+     "minutes_ago": 90
+    },
+    {
+     "amount": 60,
+     "location": "New York, US",
+     "merchant": "CoffeeCo",
+     "device_fingerprint": "d1",
+     "ip_address": "1.2.3.4",
+     "minutes_ago": 600
+    }
+   ],
+   "payload": {
+    "amount": 2400,
+    "category": "electronics",
+    "location": "Lagos, NG",
+    "card_type": "credit",
+    "hour": 15,
+    "day_of_week": 3,
+    "distance_from_home": 8472.72,
+    "geo_distance_from_last_km": 8472.72,
+    "time_since_last_transaction_minutes": 5,
+    "ratio_to_median_purchase_price": 50.526,
+    "spending_zscore": 228.226,
+    "repeat_retailer": 0,
+    "used_chip": 0,
+    "used_pin_number": 0,
+    "online_order": 1,
+    "velocity_last_hour": 2,
+    "is_new_device": 1,
+    "ip_status": "new"
+   }
+  },
+  {
+   "name": "no ip, known merchant",
+   "txn": {
+    "amount": 50,
+    "category": "food",
+    "location": "New York, US",
+    "card_type": "prepaid",
+    "merchant": "CoffeeCo",
+    "device_fingerprint": "d1"
+   },
+   "history": [
+    {
+     "amount": 40,
+     "location": "New York, US",
+     "merchant": "CoffeeCo",
+     "device_fingerprint": "d1",
+     "ip_address": "1.2.3.4",
+     "minutes_ago": 300
+    }
+   ],
+   "payload": {
+    "amount": 50,
+    "category": "food",
+    "location": "New York, US",
+    "card_type": "prepaid",
+    "hour": 15,
+    "day_of_week": 3,
+    "distance_from_home": 0,
+    "geo_distance_from_last_km": 0,
+    "time_since_last_transaction_minutes": 300,
+    "ratio_to_median_purchase_price": 1,
+    "spending_zscore": 0,
+    "repeat_retailer": 1,
+    "used_chip": 0,
+    "used_pin_number": 0,
+    "online_order": 1,
+    "velocity_last_hour": 0,
+    "is_new_device": 0,
+    "ip_status": "unknown"
+   }
+  }
+ ]
+}
